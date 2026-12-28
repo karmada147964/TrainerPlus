@@ -45,8 +45,11 @@ import java.time.ZoneId
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import kotlin.math.ceil
+import android.os.SystemClock
 import nl.nielsnotsmurf.cleanui.logic.DropSet
 import nl.nielsnotsmurf.cleanui.logic.FailureDetector
+import nl.nielsnotsmurf.cleanui.logic.ScheduledTurn
+import nl.nielsnotsmurf.cleanui.logic.WorkoutSchedule
 
 import androidx.compose.ui.graphics.vector.ImageVector
 
@@ -238,6 +241,23 @@ class MainViewModel @Inject constructor(
     // Bodyweight timer state: Pair(remainingSeconds, totalSeconds) or null if not active
     private val _bodyweightTimerState = MutableStateFlow<Pair<Int, Int>?>(null)
     val bodyweightTimerState: StateFlow<Pair<Int, Int>?> = _bodyweightTimerState.asStateFlow()
+
+    // Authoritative latch: true ONLY while BLE cable resistance has been started and not yet stopped.
+    private val bleWorkoutActive = AtomicBoolean(false)
+
+    // Scheduled workout execution (Clean UI supersets, duplicate slots, mixed bodyweight/cable).
+    private var activeSchedule: WorkoutSchedule? = null
+    private val _currentTurnIndex = MutableStateFlow(0)
+    private val _activeScheduledTurn = MutableStateFlow<ScheduledTurn?>(null)
+    val activeScheduledTurn: StateFlow<ScheduledTurn?> = _activeScheduledTurn.asStateFlow()
+
+    // Monotonic token incremented on every rest start/restart (drives rest-over audio scheduling).
+    private val _restSessionId = MutableStateFlow(0L)
+    val restSessionId: StateFlow<Long> = _restSessionId.asStateFlow()
+
+    // Pauses autoplay advancement while the 4-option weight-change choice dialog is open.
+    private var restAutoAdvancePaused = false
+    private var pendingBodyweightCompletedReps: Int? = null
 
     // Session-level eccentric load: persists across exercises within a workout session
     // Used as fallback when an exercise has no saved defaults
@@ -1436,8 +1456,10 @@ class MainViewModel @Inject constructor(
      * with the new load, so the warm-up starts over.
      */
     fun adjustWeightLive(weightPerCableKg: Float) {
+        if (_isCurrentExerciseBodyweight.value) return
         val params = _workoutParameters.value.copy(weightPerCableKg = weightPerCableKg.coerceIn(0.5f, 100f))
         _workoutParameters.value = params
+        dropOriginal = dropOriginal?.copy(weightPerCableKg = params.weightPerCableKg)
         if (_workoutState.value is WorkoutState.Resting) {
             // For the coming set: it wins over the lifter's planned load when the set starts.
             upcomingWeightOverride = params.weightPerCableKg
@@ -1540,20 +1562,37 @@ class MainViewModel @Inject constructor(
             val beforeWeight = _workoutParameters.value.weightPerCableKg
             Timber.d("⚖️ startWorkout: BEFORE copy - weight=$beforeWeight kg (${beforeWeight * 2.20462f} lbs)")
 
+            // Sync indices when running a compiled Clean UI WorkoutSchedule (supersets / duplicates).
+            val scheduledTurn = activeSchedule?.turns?.getOrNull(_currentTurnIndex.value)
+            if (scheduledTurn != null) {
+                _activeScheduledTurn.value = scheduledTurn
+                _currentExerciseIndex.value = scheduledTurn.planIndex
+                _currentSetIndex.value = scheduledTurn.setIndex
+                val pIdx = _workoutParticipants.value.indexOfFirst { it.id == scheduledTurn.lifterId }
+                if (pIdx >= 0) _currentParticipantIndex.value = pIdx
+            }
+
             // Check if current exercise is bodyweight BEFORE creating params
             val currentExercise = _loadedRoutine.value?.exercises?.getOrNull(_currentExerciseIndex.value)
             val isBodyweight = isBodyweightExercise(currentExercise)
             val isBodyweightDuration = isBodyweight && currentExercise?.duration != null
 
-            // Issue #218: Don't modify warmupReps in persisted state for bodyweight exercises.
-            // Bodyweight exercises are just timers - no BLE commands, no rep counting.
-            // Modifying warmupReps here would incorrectly carry over to subsequent cable exercises.
-            val turnLoad = if (isJustLiftMode) null else upcomingWeightOverride ?: currentExercise?.exercise?.id?.let { exId ->
-                turnLoads[exId to turnProfileId()]?.let { it.getOrNull(_currentSetIndex.value) ?: it.lastOrNull() }
+            // Mixed bodyweight -> cable routine: if trainer isn't connected yet for this cable turn,
+            // hold gently on the Continue screen (which shows "Connect trainer") instead of failing.
+            if (!isBodyweight && !isJustLiftMode && scheduledTurn != null && connectionState.value !is ConnectionState.Connected) {
+                jumpToScheduledTurn(_currentTurnIndex.value, restSeconds = 0, isTransition = false, holdOverride = true)
+                return@launch
             }
+
+            val profileId = scheduledTurn?.lifterId?.takeIf { it.isNotBlank() } ?: turnProfileId()
+            val turnLoad = if (isJustLiftMode || isBodyweight) null else upcomingWeightOverride
+                ?: (scheduledTurn?.planId?.let { turnLoads[it to profileId] }
+                    ?: currentExercise?.id?.let { turnLoads[it to profileId] }
+                    ?: currentExercise?.exercise?.id?.let { turnLoads[it to profileId] })
+                    ?.let { it.getOrNull(_currentSetIndex.value) ?: it.lastOrNull() }
             upcomingWeightOverride = null
             var params = _workoutParameters.value.copy(
-                weightPerCableKg = turnLoad ?: _workoutParameters.value.weightPerCableKg,
+                weightPerCableKg = if (isBodyweight) 0f else (turnLoad ?: _workoutParameters.value.weightPerCableKg),
                 isJustLift = isJustLiftMode,
                 useAutoStart = if (isJustLiftMode) true else _workoutParameters.value.useAutoStart
                 // warmupReps intentionally NOT modified - preserve for subsequent cable exercises
@@ -1598,8 +1637,8 @@ class MainViewModel @Inject constructor(
             maxHeuristicKgMax = 0f // Reset Echo mode force tracking (for history)
             _currentHeuristicKgMax.value = 0f // Reset Echo mode live display
 
-            // Countdown (optional) - Skip countdown for Just Lift mode or if explicitly requested
-            if (!skipCountdown && !params.isJustLift) {
+            // Countdown (optional) - Skip countdown for Just Lift mode, bodyweight, or if explicitly requested
+            if (!skipCountdown && !params.isJustLift && !isBodyweight) {
                 Timber.d("")
                 Timber.d(" STARTING COUNTDOWN")
                 Timber.d(" Mode: ${params.workoutType.displayName}")
@@ -1613,42 +1652,43 @@ class MainViewModel @Inject constructor(
                 // The load may have been changed during the countdown (adjustWeightLive).
                 params = params.copy(weightPerCableKg = _workoutParameters.value.weightPerCableKg)
             } else {
-                Timber.d(" SKIPPING COUNTDOWN - ${if (params.isJustLift) "Just Lift mode" else "Auto-advancing"}")
+                Timber.d(" SKIPPING COUNTDOWN - ${if (params.isJustLift) "Just Lift mode" else if (isBodyweight) "Bodyweight" else "Auto-advancing"}")
             }
 
             Timber.d("")
             Timber.d(" COUNTDOWN COMPLETE")
             Timber.d("")
 
-            // For bodyweight exercises with duration, skip BLE commands and use timer
-            // Issue #218: Expose bodyweight state to UI for proper timer display
-            _isCurrentExerciseBodyweight.value = isBodyweightDuration
-            if (isBodyweightDuration) {
-                val duration = currentExercise?.duration ?: 30
-                Timber.d("BODYWEIGHT EXERCISE DETECTED - Starting ${duration}s timer (no BLE commands)")
-
+            // CRITICAL SAFETY: ALL bodyweight exercises (both timed AND rep-based) skip BLE commands
+            // completely and never start the connectedDevice foreground service.
+            _isCurrentExerciseBodyweight.value = isBodyweight
+            pendingBodyweightCompletedReps = null
+            if (isBodyweight) {
+                bleWorkoutActive.set(false)
                 _workoutState.value = WorkoutState.Active
-
-                WorkoutForegroundService.startWorkoutService(
-                    getContext(),
-                    "Bodyweight - ${currentExercise?.exercise?.displayName ?: "Exercise"}",
-                    0 // No rep count for bodyweight
-                )
-
-                // Emit haptic feedback for workout start
                 _hapticEvents.emit(HapticEvent.WORKOUT_START)
 
-                // Start a cancellable countdown timer for bodyweight exercise
-                // Issue #218: Emit countdown state to UI so it can display remaining time
-                bodyweightTimerJob?.cancel()  // Cancel any existing timer
-                bodyweightTimerJob = viewModelScope.launch {
-                    for (remaining in duration downTo 1) {
-                        _bodyweightTimerState.value = Pair(remaining, duration)
-                        delay(1000L)
+                bodyweightTimerJob?.cancel()
+                if (isBodyweightDuration) {
+                    val duration = (currentExercise?.duration ?: 30).coerceIn(5, 600)
+                    val endsAt = SystemClock.elapsedRealtime() + duration * 1000L
+                    Timber.d("BODYWEIGHT TIMED SET - Starting ${duration}s wall-clock timer (zero BLE)")
+                    bodyweightTimerJob = viewModelScope.launch {
+                        while (true) {
+                            val leftMs = endsAt - SystemClock.elapsedRealtime()
+                            if (leftMs <= 0L) break
+                            val remaining = ((leftMs + 999L) / 1000L).toInt()
+                            _bodyweightTimerState.value = Pair(remaining, duration)
+                            delay(((leftMs - 1L) % 1000L) + 1L)
+                        }
+                        _bodyweightTimerState.value = null
+                        pendingBodyweightCompletedReps = 0
+                        Timber.d("BODYWEIGHT TIMED SET COMPLETE (${duration}s) - Auto-completing set")
+                        handleSetCompletion()
                     }
-                    _bodyweightTimerState.value = null // Timer complete
-                    Timber.d("BODYWEIGHT EXERCISE TIMER COMPLETE (${duration}s) - Auto-completing set")
-                    handleSetCompletion()
+                } else {
+                    _bodyweightTimerState.value = null
+                    Timber.d("BODYWEIGHT REP SET - Waiting for user Done (zero BLE)")
                 }
             } else {
                 // Normal cable-based exercise - send BLE commands
@@ -1665,10 +1705,6 @@ class MainViewModel @Inject constructor(
                 }
 
                 // FIX Issue #174: Set state to Active BEFORE sending BLE commands
-                // This ensures rep notifications are processed immediately when the machine
-                // starts responding. Previously, there was a 150ms+ gap between BLE command
-                // and Active state where warmup rep notifications were DROPPED, causing
-                // users to get stuck showing "0/3" warmup progress.
                 _workoutState.value = WorkoutState.Active
                 Timber.d("?? TIMING: State set to Active BEFORE BLE command (early activation for rep capture)")
 
@@ -1678,6 +1714,7 @@ class MainViewModel @Inject constructor(
                 Timber.d("?? TIMING: bleRepository.startWorkout() completed in ${commandLatency}ms")
 
                 if (result.isFailure) {
+                    bleWorkoutActive.set(false)
                     _workoutState.value = WorkoutState.Error(
                         result.exceptionOrNull()?.message ?: "Unknown error"
                     )
@@ -1685,13 +1722,10 @@ class MainViewModel @Inject constructor(
                     return@launch
                 }
 
+                bleWorkoutActive.set(true)
                 Timber.d("?? TIMING: BLE command succeeded at ${System.currentTimeMillis()}ms (${commandLatency}ms latency)")
 
-                WorkoutForegroundService.startWorkoutService(
-                    getContext(),
-                    params.workoutType.displayName,
-                    params.reps
-                )
+                startForegroundIfConnected(params.workoutType.displayName, params.reps)
 
                 Timber.d("Workout command sent successfully! Tracking reps now. Session: $currentSessionId")
 
@@ -1712,28 +1746,35 @@ class MainViewModel @Inject constructor(
             restTimerJob = null
             bodyweightTimerJob?.cancel()
             bodyweightTimerJob = null
-            // Issue #218: Clear bodyweight state
+            // Issue #218: Clear bodyweight & schedule state
+            val wasBodyweight = _isCurrentExerciseBodyweight.value
             _isCurrentExerciseBodyweight.value = false
             _bodyweightTimerState.value = null
+            restAutoAdvancePaused = false
+            pendingBodyweightCompletedReps = null
 
             // Check if current exercise is bodyweight (skip BLE calls if so)
             val currentExercise = _loadedRoutine.value?.exercises?.getOrNull(_currentExerciseIndex.value)
-            val isBodyweight = isBodyweightExercise(currentExercise)
+            val isBodyweight = wasBodyweight || isBodyweightExercise(currentExercise)
 
-            // CRITICAL SAFETY: Stop all active polling and data collection
-            // This ensures the machine fully exits workout mode
-            // Only send stop command to cables if not bodyweight exercise
-            if (!isBodyweight) {
+            // CRITICAL SAFETY: Only send BLE stop if BLE workout was active (or connected cable workout)
+            val wasBle = bleWorkoutActive.getAndSet(false)
+            if (wasBle || (!isBodyweight && connectionState.value is ConnectionState.Connected)) {
                 bleRepository.stopWorkout()
             } else {
-                Timber.d("Bodyweight exercise - skipping BLE stop command")
+                Timber.d("Bodyweight or disconnected workout - skipping BLE stop command")
             }
 
             // Stop foreground service
             WorkoutForegroundService.stopWorkoutService(getApplication())
             _hapticEvents.emit(HapticEvent.WORKOUT_END)
 
-            // Save current progress
+            // Save current progress (skip if we were already resting/idle with no active set)
+            if (!isJustLift && !isAMRAP) {
+                activeSchedule = null
+                _activeScheduledTurn.value = null
+                _currentTurnIndex.value = 0
+            }
             saveWorkoutSession()
 
             // Just Lift mode: Reset to Idle and re-enable auto-start for next set
@@ -1826,110 +1867,92 @@ class MainViewModel @Inject constructor(
 
             val params = _workoutParameters.value
             val isJustLift = params.isJustLift
+            val isBw = _isCurrentExerciseBodyweight.value
+            val wasBle = bleWorkoutActive.getAndSet(false)
 
-            // Stop hardware
-            Timber.w("AUTOSTOP_TRACE: Calling bleRepository.stopWorkout()...")
-            val stopResult = bleRepository.stopWorkout()
-            Timber.w("AUTOSTOP_TRACE: stopWorkout() returned: ${stopResult.isSuccess}, failure=${stopResult.exceptionOrNull()?.message}")
+            // Stop hardware ONLY if BLE resistance was actually started
+            if (wasBle) {
+                Timber.w("AUTOSTOP_TRACE: Calling bleRepository.stopWorkout()...")
+                val stopResult = bleRepository.stopWorkout()
+                Timber.w("AUTOSTOP_TRACE: stopWorkout() returned: ${stopResult.isSuccess}, failure=${stopResult.exceptionOrNull()?.message}")
+            } else {
+                Timber.d("Bodyweight / non-BLE set complete - skipping bleRepository.stopWorkout()")
+            }
 
             // Just Lift mode: Immediately restart polling to clear machine fault state
-            // The machine needs active polling to process the stop command and reset quickly.
-            // Without this, the machine stays in fault state (red lights) until polling resumes.
-            if (isJustLift) {
+            if (isJustLift && wasBle) {
                 Timber.w("AUTOSTOP_TRACE: Just Lift - immediately restarting polling to clear fault state")
                 bleRepository.restartMonitorPolling()
                 Timber.w("AUTOSTOP_TRACE: Polling restarted - machine should reset now")
             }
 
-            // The foreground service keeps running through the rest, so Android doesn't freeze the
-            // app while another app is shown (the rest timer and its beep keep going). It stops when
-            // the workout ends (below, stopWorkout, cancelRoutine).
-
             _hapticEvents.emit(HapticEvent.WORKOUT_END)
 
+            val completedReps = if (isBw) {
+                (pendingBodyweightCompletedReps ?: 0).also { pendingBodyweightCompletedReps = null }
+            } else {
+                _repCount.value.workingReps + dropCarried
+            }
+
             // Save progress
-            saveWorkoutSession()
+            saveWorkoutSession(completedRepsOverride = if (isBw) completedReps else null)
 
             // Calculate metrics for summary (per-cable load, not total load across both cables)
-            val peakPerCableKg = if (collectedMetrics.isNotEmpty()) {
-                collectedMetrics.maxOf { it.totalLoad } / 2f
-            } else {
-                params.weightPerCableKg
+            val peakPerCableKg = when {
+                isBw -> 0f
+                collectedMetrics.isNotEmpty() -> collectedMetrics.maxOf { it.totalLoad } / 2f
+                else -> params.weightPerCableKg
             }
 
-            val averagePerCableKg = if (collectedMetrics.isNotEmpty()) {
-                collectedMetrics.map { it.totalLoad / 2f }.average().toFloat()
-            } else {
-                params.weightPerCableKg
+            val averagePerCableKg = when {
+                isBw -> 0f
+                collectedMetrics.isNotEmpty() -> collectedMetrics.map { it.totalLoad / 2f }.average().toFloat()
+                else -> params.weightPerCableKg
             }
 
-            val completedReps = _repCount.value.workingReps + dropCarried
-                finishDropSet()
+            finishDropSet()
 
             // Show set summary for all modes
             _workoutState.value = WorkoutState.SetSummary(
-                metrics = collectedMetrics.toList(),
+                metrics = if (isBw) emptyList() else collectedMetrics.toList(),
                 peakPower = peakPerCableKg,
                 averagePower = averagePerCableKg,
                 repCount = completedReps
             )
 
-            Timber.d("Set summary: peakPerCableKg=$peakPerCableKg, avgPerCableKg=$averagePerCableKg, reps=$completedReps, metrics=${collectedMetrics.size}")
+            Timber.d("Set summary: peakPerCableKg=$peakPerCableKg, avgPerCableKg=$averagePerCableKg, reps=$completedReps, isBw=$isBw")
 
             // Just Lift mode: Auto-advance to next set after showing summary
             if (isJustLift) {
                 Timber.d("⏱️ [${System.currentTimeMillis() - completionStartTime}ms] Just Lift: IMMEDIATE reset for next set (while showing summary)")
 
-                // 1. Reset logical state immediately
                 repCounter.reset()
                 resetAutoStopState()
-                
-                // 2. Re-enable machine detection immediately (clears faults, allows instant restart)
-                enableHandleDetection() 
-                bleRepository.enableJustLiftWaitingMode()
-                
-                Timber.d("⏱️ [${System.currentTimeMillis() - completionStartTime}ms] Just Lift: Machine armed & ready. Showing summary for 5s...")
-                
-                // 3. Show summary for 5 seconds (User preference)
-                // Note: If user grabs handles during this delay, auto-start logic in handleState collector
-                // will interrupt this and start the next set immediately.
-                delay(5000) 
-
-                // 4. Transition UI to Idle (only if we haven't already started a new set)
-                if (_workoutState.value is WorkoutState.SetSummary) {
-                    Timber.d("⏱️ [${System.currentTimeMillis() - completionStartTime}ms] Just Lift: Summary complete, UI transitioning to Idle")
-                    resetForNewWorkout() // Ensures clean state
-                    _workoutState.value = WorkoutState.Idle
-                } else {
-                    Timber.d("⏱️ [${System.currentTimeMillis() - completionStartTime}ms] Just Lift: Summary interrupted by user action (state is ${_workoutState.value})")
-                }
-            } else if (params.isAMRAP) {
-                // AMRAP mode: Auto-advance to rest timer and next set (like Just Lift)
-                // This mirrors the Just Lift behavior - user can start next set by grabbing handles
-                Timber.d("⏱️ [${System.currentTimeMillis() - completionStartTime}ms] AMRAP: Auto-advancing to rest timer")
-
-                // 1. Reset logical state for next set
-                repCounter.reset()
-                resetAutoStopState()
-
-                // 2. Restart monitor polling to clear machine fault state
-                bleRepository.restartMonitorPolling()
-
-                // 3. Enable handle detection for auto-start during rest
                 enableHandleDetection()
                 bleRepository.enableJustLiftWaitingMode()
-
-                Timber.d("⏱️ [${System.currentTimeMillis() - completionStartTime}ms] AMRAP: Machine armed & ready. Showing summary for 5s...")
-
-                // 4. Show summary for 5 seconds (matches Just Lift behavior)
                 delay(5000)
 
-                // 5. Auto-start rest timer if we haven't already started a new set via handle detection
                 if (_workoutState.value is WorkoutState.SetSummary) {
-                    Timber.d("⏱️ [${System.currentTimeMillis() - completionStartTime}ms] AMRAP: Summary complete, starting rest timer")
-                    startRestTimer()
-                } else {
-                    Timber.d("⏱️ [${System.currentTimeMillis() - completionStartTime}ms] AMRAP: Summary interrupted by user action (state is ${_workoutState.value})")
+                    resetForNewWorkout()
+                    _workoutState.value = WorkoutState.Idle
+                }
+            } else if (params.isAMRAP && !isBw) {
+                // AMRAP cable mode: Auto-advance to rest timer and next set (like Just Lift)
+                Timber.d("⏱️ [${System.currentTimeMillis() - completionStartTime}ms] AMRAP: Auto-advancing to rest timer")
+
+                repCounter.reset()
+                resetAutoStopState()
+
+                if (wasBle) {
+                    bleRepository.restartMonitorPolling()
+                    enableHandleDetection()
+                    bleRepository.enableJustLiftWaitingMode()
+                }
+
+                delay(5000)
+
+                if (_workoutState.value is WorkoutState.SetSummary) {
+                    if (activeSchedule != null) proceedFromSummary() else startRestTimer()
                 }
             }
             // Normal mode or Routine: Wait for user to click "Continue"
@@ -1976,6 +1999,40 @@ class MainViewModel @Inject constructor(
     /** Load per cable set by hand for the coming set during rest; wins over the per-lifter loads once. */
     private var upcomingWeightOverride: Float? = null
 
+    private fun startForegroundIfConnected(workoutMode: String, targetReps: Int) {
+        if (connectionState.value is ConnectionState.Connected) {
+            runCatching {
+                WorkoutForegroundService.startWorkoutService(getContext(), workoutMode, targetReps)
+            }.onFailure { Timber.w(it, "Could not start WorkoutForegroundService") }
+        }
+    }
+
+    /** Loads a Clean UI routine paired with its compiled [WorkoutSchedule] (supersets, duplicates, bodyweight). */
+    fun loadScheduledRoutine(routine: Routine, schedule: WorkoutSchedule) {
+        loadRoutine(routine)
+        activeSchedule = schedule
+        _currentTurnIndex.value = 0
+        val firstTurn = schedule.turns.firstOrNull()
+        _activeScheduledTurn.value = firstTurn
+        val firstEx = firstTurn?.let { routine.exercises.getOrNull(it.planIndex) }
+        _isCurrentExerciseBodyweight.value = isBodyweightExercise(firstEx)
+    }
+
+    /** Completes an active bodyweight set with zero BLE commands. */
+    fun completeBodyweightSet(completedReps: Int) {
+        if (_workoutState.value !is WorkoutState.Active || !_isCurrentExerciseBodyweight.value) return
+        bodyweightTimerJob?.cancel()
+        bodyweightTimerJob = null
+        _bodyweightTimerState.value = null
+        pendingBodyweightCompletedReps = completedReps.coerceAtLeast(0)
+        handleSetCompletion()
+    }
+
+    /** Pauses rest autoplay while the 4-option weight-change choice dialog is visible. */
+    fun pauseRestAutoAdvance(paused: Boolean) {
+        restAutoAdvancePaused = paused
+    }
+
     /**
      * Starts a loaded routine on the Continue screen: rest at 0 for its first set, so the set,
      * exercise, weight and reps can still be changed before Continue starts it.
@@ -1984,7 +2041,11 @@ class MainViewModel @Inject constructor(
         _lastSetReps.value = null
         upcomingWeightOverride = null
         if (_loadedRoutine.value == null) { startWorkout(); return }
-        jumpToTurn(0, 0, 0)
+        if (activeSchedule != null) {
+            jumpToScheduledTurn(0, restSeconds = 0, isTransition = false, holdOverride = true)
+        } else {
+            jumpToTurn(0, 0, 0)
+        }
     }
 
     /** During rest: the target reps of the coming set. */
@@ -2028,7 +2089,8 @@ class MainViewModel @Inject constructor(
         if (_workoutState.value !is WorkoutState.Resting) return
         val routine = _loadedRoutine.value
         val ex = routine?.exercises?.getOrNull(_currentExerciseIndex.value)
-        val setIdx = _exerciseTurnCount.value / _workoutParticipants.value.size.coerceAtLeast(1)
+        val setIdx = _activeScheduledTurn.value?.setIndex
+            ?: (_exerciseTurnCount.value / _workoutParticipants.value.size.coerceAtLeast(1))
         val p = _workoutParameters.value
         val reps = p.reps.takeIf { it > 0 } ?: ex?.setReps?.filterNotNull()?.firstOrNull() ?: 10
         _workoutParameters.value = p.copy(isAMRAP = amrap, reps = reps)
@@ -2048,6 +2110,31 @@ class MainViewModel @Inject constructor(
     fun proceedFromSummary() {
         (_workoutState.value as? WorkoutState.SetSummary)?.let { _lastSetReps.value = it.repCount }
         viewModelScope.launch {
+            val sched = activeSchedule
+            if (sched != null && _loadedRoutine.value != null && !workoutParameters.value.isJustLift) {
+                val curIdx = _currentTurnIndex.value
+                val curTurn = sched.turns.getOrNull(curIdx)
+                val nextIdx = sched.nextTurn(curIdx, 1)
+                if (nextIdx < sched.turns.size) {
+                    val restSec = curTurn?.restAfterSeconds ?: 90
+                    val hold = !userPreferences.value.autoplayEnabled
+                    jumpToScheduledTurn(
+                        turnIdx = nextIdx,
+                        restSeconds = restSec,
+                        isTransition = curTurn?.isTransitionRest == true,
+                        holdOverride = hold
+                    )
+                } else {
+                    repCounter.reset()
+                    resetAutoStopState()
+                    WorkoutForegroundService.stopWorkoutService(getApplication())
+                    activeSchedule = null
+                    _activeScheduledTurn.value = null
+                    _currentTurnIndex.value = 0
+                    _workoutState.value = WorkoutState.Completed
+                }
+                return@launch
+            }
             val routine = _loadedRoutine.value
             val isJustLift = workoutParameters.value.isJustLift
 
@@ -2152,25 +2239,40 @@ class MainViewModel @Inject constructor(
      */
     fun cancelRoutine() {
         viewModelScope.launch {
-            // Stop everything, no autoplay
-            bleRepository.stopWorkout()
+            restTimerJob?.cancel()
+            restTimerJob = null
+            bodyweightTimerJob?.cancel()
+            bodyweightTimerJob = null
+            _isCurrentExerciseBodyweight.value = false
+            _bodyweightTimerState.value = null
+            restAutoAdvancePaused = false
+            pendingBodyweightCompletedReps = null
+            activeSchedule = null
+            _activeScheduledTurn.value = null
+            _currentTurnIndex.value = 0
+
+            // Stop BLE ONLY if a BLE workout was actually active
+            if (bleWorkoutActive.getAndSet(false)) {
+                bleRepository.stopWorkout()
+            }
             WorkoutForegroundService.stopWorkoutService(getApplication())
             _hapticEvents.emit(HapticEvent.WORKOUT_END)
-            
+
             _workoutState.value = WorkoutState.Completed
             _loadedRoutine.value = null  // Clear routine
-            
+
             // Save if there was any progress
             saveWorkoutSession()
-            
+
             repCounter.reset()
             resetAutoStopState()
             Timber.d("Routine cancelled by user")
         }
     }
 
-    private fun startRestTimer(durationOverride: Int? = null) {
+    private fun startRestTimer(durationOverride: Int? = null, holdOverride: Boolean? = null) {
         restTimerJob?.cancel()
+        _restSessionId.value = _restSessionId.value + 1L
 
         restTimerJob = viewModelScope.launch {
             val routine = _loadedRoutine.value
@@ -2178,10 +2280,11 @@ class MainViewModel @Inject constructor(
             val numParticipants = _workoutParticipants.value.size.coerceAtLeast(1)
 
             val completedSetIndex = _currentSetIndex.value
-            // 0 = no countdown: wait on the Continue screen straight away.
+            // Preserve explicit 0s durationOverride (e.g. 0s superset transition rest).
             val restDuration = durationOverride?.coerceAtLeast(0)
                 ?: currentExercise?.getRestForSet(completedSetIndex)?.takeIf { it > 0 } ?: 90
             val autoplay = userPreferences.value.autoplayEnabled
+            val shouldHold = holdOverride ?: (!autoplay || restDuration == 0)
 
             val isSingleExercise = isSingleExerciseMode()
 
@@ -2189,14 +2292,19 @@ class MainViewModel @Inject constructor(
             Timber.d("REST TIMER STARTING")
             Timber.d("  Mode: ${if (isSingleExercise) "Single Exercise" else currentExercise?.exercise?.displayName}")
             Timber.d("  exerciseTurnCount=${_exerciseTurnCount.value}, numParticipants=$numParticipants")
-            Timber.d("  Rest duration: ${restDuration}s, autoplay=$autoplay")
+            Timber.d("  Rest duration: ${restDuration}s, autoplay=$autoplay, shouldHold=$shouldHold")
             Timber.d("???????????????????????????????????????????????????")
 
-            // Helper to compute display values for the Resting state.
-            // upcomingSetIdx: 0-indexed per-participant set number for the next performer.
-            // isLastSet: true when this rest leads to the last turn before the exercise ends
-            //            (used to decide whether to show the next exercise name).
             fun computeRestingDisplay(): Triple<Int, Boolean, String> {
+                val sched = activeSchedule
+                if (sched != null) {
+                    val turn = sched.turns.getOrNull(_currentTurnIndex.value)
+                    val upcomingSetIdx = turn?.setIndex ?: 0
+                    val isLast = turn == null || _currentTurnIndex.value >= sched.turns.lastIndex
+                    val nextName = turn?.let { routine?.exercises?.getOrNull(it.planIndex)?.exercise?.name }
+                        ?: "Workout Complete"
+                    return Triple(upcomingSetIdx, isLast, nextName)
+                }
                 val upcomingSetIdx = _exerciseTurnCount.value / numParticipants
                 val totalTurns = (currentExercise?.setReps?.size ?: 0) * numParticipants
                 val isLastSet = _exerciseTurnCount.value >= totalTurns
@@ -2211,30 +2319,32 @@ class MainViewModel @Inject constructor(
 
             // Counted on the clock, not in ticks: if the app was paused in the background, the
             // time left is right again on the next tick instead of picking up where it stopped.
-            val endsAt = android.os.SystemClock.elapsedRealtime() + restDuration * 1000L
+            val endsAt = SystemClock.elapsedRealtime() + restDuration * 1000L
             var hapticSent = false
             while (true) {
-                val leftMs = endsAt - android.os.SystemClock.elapsedRealtime()
+                val leftMs = endsAt - SystemClock.elapsedRealtime()
                 if (leftMs <= 0) break
                 val i = ((leftMs + 999) / 1000).toInt()
                 val (upcomingSetIdx, isLastSet, nextName) = computeRestingDisplay()
                 val nextExercise = routine?.exercises?.getOrNull(_currentExerciseIndex.value + 1)
+                val totalSetsDisplay = _activeScheduledTurn.value?.totalSetsForExercise
+                    ?: currentExercise?.setReps?.size ?: 0
 
-                _workoutState.value = if (isSingleExercise) {
+                _workoutState.value = if (isSingleExercise && activeSchedule == null) {
                     WorkoutState.Resting(
                         restSecondsRemaining = i,
                         nextExerciseName = nextName,
                         isLastExercise = false,
                         currentSet = upcomingSetIdx,
-                        totalSets = currentExercise?.setReps?.size ?: 0
+                        totalSets = totalSetsDisplay
                     )
                 } else {
                     WorkoutState.Resting(
                         restSecondsRemaining = i,
                         nextExerciseName = nextName,
-                        isLastExercise = isLastSet && nextExercise == null,
+                        isLastExercise = if (activeSchedule != null) isLastSet else (isLastSet && nextExercise == null),
                         currentSet = upcomingSetIdx,
-                        totalSets = currentExercise?.setReps?.size ?: 0
+                        totalSets = totalSetsDisplay
                     )
                 }
 
@@ -2246,9 +2356,34 @@ class MainViewModel @Inject constructor(
                 delay(((leftMs - 1) % 1000) + 1)
             }
 
-            if (autoplay && restDuration > 0) {
+            // Wait while the 4-option weight-change choice dialog is open before auto-advancing.
+            while (restAutoAdvancePaused && !shouldHold) {
+                val (upcomingSetIdx, isLastSet, nextNamePaused) = computeRestingDisplay()
+                val totalSetsDisplay = _activeScheduledTurn.value?.totalSetsForExercise
+                    ?: currentExercise?.setReps?.size ?: 0
+                _workoutState.value = WorkoutState.Resting(
+                    restSecondsRemaining = 0,
+                    nextExerciseName = nextNamePaused,
+                    isLastExercise = isLastSet,
+                    currentSet = upcomingSetIdx,
+                    totalSets = totalSetsDisplay
+                )
+                delay(150)
+            }
+
+            if (!shouldHold) {
                 Timber.d("Autoplay enabled - starting next set/exercise")
-                if (isSingleExercise) {
+                val sched = activeSchedule
+                if (sched != null) {
+                    if (_currentTurnIndex.value in sched.turns.indices) {
+                        startWorkout(skipCountdown = true)
+                    } else {
+                        WorkoutForegroundService.stopWorkoutService(getApplication())
+                        activeSchedule = null
+                        _activeScheduledTurn.value = null
+                        _workoutState.value = WorkoutState.Completed
+                    }
+                } else if (isSingleExercise) {
                     val currentExerciseSets = routine?.exercises?.getOrNull(_currentExerciseIndex.value)
                     val nextSetIdx = _exerciseTurnCount.value / numParticipants
                     if (currentExerciseSets != null && nextSetIdx < currentExerciseSets.setReps.size) {
@@ -2278,26 +2413,28 @@ class MainViewModel @Inject constructor(
                     startNextSetOrExercise()
                 }
             } else {
-                // Stay in resting state with 0 seconds remaining — user clicks "Start Next Set"
-                Timber.d("Autoplay disabled - staying in resting state")
+                // Stay in resting state with 0 seconds remaining — user clicks "Continue"
+                Timber.d("Holding on Continue screen (restSeconds=0)")
                 val (upcomingSetIdx, isLastSet, nextNameFinal) = computeRestingDisplay()
                 val nextExercise = routine?.exercises?.getOrNull(_currentExerciseIndex.value + 1)
+                val totalSetsDisplay = _activeScheduledTurn.value?.totalSetsForExercise
+                    ?: currentExercise?.setReps?.size ?: 0
 
-                _workoutState.value = if (isSingleExercise) {
+                _workoutState.value = if (isSingleExercise && activeSchedule == null) {
                     WorkoutState.Resting(
                         restSecondsRemaining = 0,
                         nextExerciseName = nextNameFinal,
                         isLastExercise = false,
                         currentSet = upcomingSetIdx,
-                        totalSets = currentExercise?.setReps?.size ?: 0
+                        totalSets = totalSetsDisplay
                     )
                 } else {
                     WorkoutState.Resting(
                         restSecondsRemaining = 0,
                         nextExerciseName = nextNameFinal,
-                        isLastExercise = isLastSet && nextExercise == null,
+                        isLastExercise = if (activeSchedule != null) isLastSet else (isLastSet && nextExercise == null),
                         currentSet = upcomingSetIdx,
-                        totalSets = currentExercise?.setReps?.size ?: 0
+                        totalSets = totalSetsDisplay
                     )
                 }
             }
@@ -2432,12 +2569,15 @@ class MainViewModel @Inject constructor(
         else participants[_currentParticipantIndex.value % participants.size].id
     }
 
-    /** Sets the loads of the coming sets of [exerciseId], per profile id, in set order. */
+    /** Sets the loads of the coming sets of slot [exerciseId] (planId or exerciseId), per profile id. */
     fun setUpcomingLoads(exerciseId: String, loadsByProfile: Map<String, List<Float>>) {
         turnLoads = turnLoads + loadsByProfile.mapKeys { (profileId, _) -> exerciseId to profileId }
-        // During rest the coming set shows its new load at once (a load set by hand is replaced).
-        if (_workoutState.value is WorkoutState.Resting && _workoutParameters.value.selectedExerciseId == exerciseId) {
-            turnLoads[exerciseId to turnProfileId()]?.let { it.getOrNull(_currentSetIndex.value) ?: it.lastOrNull() }?.let { kg ->
+        val activeSlotMatches = _activeScheduledTurn.value?.planId == exerciseId ||
+            _loadedRoutine.value?.exercises?.getOrNull(_currentExerciseIndex.value)?.id == exerciseId ||
+            _workoutParameters.value.selectedExerciseId == exerciseId
+        if (_workoutState.value is WorkoutState.Resting && activeSlotMatches && !_isCurrentExerciseBodyweight.value) {
+            val profId = _activeScheduledTurn.value?.lifterId?.takeIf { it.isNotBlank() } ?: turnProfileId()
+            turnLoads[exerciseId to profId]?.let { it.getOrNull(_currentSetIndex.value) ?: it.lastOrNull() }?.let { kg ->
                 upcomingWeightOverride = null
                 _workoutParameters.value = _workoutParameters.value.copy(weightPerCableKg = kg)
             }
@@ -2446,16 +2586,39 @@ class MainViewModel @Inject constructor(
 
     /** Ends the set being lifted now with the reps done so far, as if its target was reached. */
     fun finishSetEarly() {
-        if (_workoutState.value is WorkoutState.Active) handleSetCompletion()
+        if (_workoutState.value !is WorkoutState.Active) return
+        bodyweightTimerJob?.cancel()
+        bodyweightTimerJob = null
+        _bodyweightTimerState.value = null
+        if (_isCurrentExerciseBodyweight.value && pendingBodyweightCompletedReps == null) {
+            val curEx = _loadedRoutine.value?.exercises?.getOrNull(_currentExerciseIndex.value)
+            pendingBodyweightCompletedReps = if (curEx?.duration != null) 0 else _workoutParameters.value.reps
+        }
+        handleSetCompletion()
     }
 
     /**
-     * During rest, moves the coming set [delta] sets forward (skip) or back (redo) in the
-     * rotation, crossing into the next or previous exercise at its ends. Past the last set the
-     * rest leads to the end of the workout. The rest timer keeps its remaining time.
+     * During rest, moves the coming set [delta] sets forward (skip) or back (redo).
      */
     fun moveUpcomingSet(delta: Int) {
         val resting = _workoutState.value as? WorkoutState.Resting ?: return
+        val sched = activeSchedule
+        if (sched != null) {
+            val target = sched.nextTurn(_currentTurnIndex.value, delta)
+            if (target >= sched.turns.size) {
+                _currentTurnIndex.value = sched.turns.size
+                _activeScheduledTurn.value = null
+                startRestTimer(resting.restSecondsRemaining, holdOverride = !userPreferences.value.autoplayEnabled || resting.restSecondsRemaining == 0)
+            } else {
+                jumpToScheduledTurn(
+                    turnIdx = target,
+                    restSeconds = resting.restSecondsRemaining,
+                    isTransition = false,
+                    holdOverride = !userPreferences.value.autoplayEnabled || resting.restSecondsRemaining == 0
+                )
+            }
+            return
+        }
         val routine = _loadedRoutine.value ?: return
         val n = _workoutParticipants.value.size.coerceAtLeast(1)
         var exerciseIdx = _currentExerciseIndex.value
@@ -2471,12 +2634,64 @@ class MainViewModel @Inject constructor(
         jumpToTurn(exerciseIdx, turn.coerceIn(0, routine.exercises[exerciseIdx].setReps.size * n), resting.restSecondsRemaining)
     }
 
-    /** During rest, jumps to the first set of the next ([delta] 1) or previous (-1) exercise. */
+    /** During rest, jumps to the first set of the next ([delta] 1) or previous (-1) exercise or superset block. */
     fun moveUpcomingExercise(delta: Int) {
         val resting = _workoutState.value as? WorkoutState.Resting ?: return
+        val sched = activeSchedule
+        if (sched != null) {
+            val target = sched.moveBlock(_currentTurnIndex.value, delta)
+            jumpToScheduledTurn(
+                turnIdx = target,
+                restSeconds = resting.restSecondsRemaining,
+                isTransition = false,
+                holdOverride = !userPreferences.value.autoplayEnabled || resting.restSecondsRemaining == 0
+            )
+            return
+        }
         val routine = _loadedRoutine.value ?: return
         val target = (_currentExerciseIndex.value + delta).coerceIn(0, routine.exercises.size - 1)
         jumpToTurn(target, 0, resting.restSecondsRemaining)
+    }
+
+    private fun jumpToScheduledTurn(
+        turnIdx: Int,
+        restSeconds: Int,
+        isTransition: Boolean,
+        holdOverride: Boolean? = null
+    ) {
+        val sched = activeSchedule ?: return
+        val routine = _loadedRoutine.value ?: return
+        val turn = sched.turns.getOrNull(turnIdx) ?: return
+        val exercise = routine.exercises.getOrNull(turn.planIndex) ?: return
+        _currentTurnIndex.value = turnIdx
+        _activeScheduledTurn.value = turn
+        _currentExerciseIndex.value = turn.planIndex
+        _currentSetIndex.value = turn.setIndex
+        val pIdx = _workoutParticipants.value.indexOfFirst { it.id == turn.lifterId }
+        if (pIdx >= 0) _currentParticipantIndex.value = pIdx
+
+        val bw = isBodyweightExercise(exercise)
+        _isCurrentExerciseBodyweight.value = bw
+
+        val reps = exercise.setReps.getOrNull(turn.setIndex)
+        val profileId = turn.lifterId.takeIf { it.isNotBlank() } ?: turnProfileId()
+        val weight = if (bw) 0f else (
+            turnLoads[turn.planId to profileId]?.let { it.getOrNull(turn.setIndex) ?: it.lastOrNull() }
+                ?: exercise.exercise.id?.let { turnLoads[it to profileId] }?.let { it.getOrNull(turn.setIndex) ?: it.lastOrNull() }
+                ?: exercise.setWeightsPerCableKg.getOrNull(turn.setIndex)
+                ?: exercise.weightPerCableKg
+            )
+        _workoutParameters.value = _workoutParameters.value.copy(
+            weightPerCableKg = weight,
+            reps = reps ?: 0,
+            workoutType = exercise.workoutType,
+            progressionRegressionKg = exercise.progressionKg,
+            selectedExerciseId = exercise.exercise.id,
+            isAMRAP = reps == null && exercise.duration == null
+        )
+        _parametersModifiedDuringRest.value = true
+        upcomingWeightOverride = null
+        startRestTimer(durationOverride = restSeconds.coerceAtLeast(0), holdOverride = holdOverride)
     }
 
     private fun jumpToTurn(exerciseIdx: Int, turn: Int, restSeconds: Int) {
@@ -2489,9 +2704,14 @@ class MainViewModel @Inject constructor(
         if (participants.isNotEmpty()) _currentParticipantIndex.value = turn % n
         val setIdx = (turn / n).coerceAtMost(exercise.setReps.size - 1).coerceAtLeast(0)
         _currentSetIndex.value = setIdx
+        val bw = isBodyweightExercise(exercise)
+        _isCurrentExerciseBodyweight.value = bw
         val reps = exercise.setReps.getOrNull(setIdx)
-        val weight = exercise.exercise.id?.let { turnLoads[it to turnProfileId()] }?.let { it.getOrNull(setIdx) ?: it.lastOrNull() }
-            ?: exercise.setWeightsPerCableKg.getOrNull(setIdx) ?: exercise.weightPerCableKg
+        val weight = if (bw) 0f else (
+            turnLoads[exercise.id to turnProfileId()]?.let { it.getOrNull(setIdx) ?: it.lastOrNull() }
+                ?: exercise.exercise.id?.let { turnLoads[it to turnProfileId()] }?.let { it.getOrNull(setIdx) ?: it.lastOrNull() }
+                ?: exercise.setWeightsPerCableKg.getOrNull(setIdx) ?: exercise.weightPerCableKg
+            )
         _workoutParameters.value = _workoutParameters.value.copy(
             weightPerCableKg = weight,
             reps = reps ?: 0,
@@ -2519,8 +2739,22 @@ class MainViewModel @Inject constructor(
             // Cancel the rest timer
             restTimerJob?.cancel()
             restTimerJob = null
+            restAutoAdvancePaused = false
 
             Timber.d("Rest timer cancelled, starting next set/exercise")
+
+            val sched = activeSchedule
+            if (sched != null) {
+                if (_currentTurnIndex.value in sched.turns.indices) {
+                    startWorkout(skipCountdown = true)
+                } else {
+                    WorkoutForegroundService.stopWorkoutService(getApplication())
+                    activeSchedule = null
+                    _activeScheduledTurn.value = null
+                    _workoutState.value = WorkoutState.Completed
+                }
+                return
+            }
 
             val isSingleExercise = isSingleExerciseMode() && !_workoutParameters.value.isJustLift
             if (isSingleExercise) {
@@ -2600,70 +2834,58 @@ class MainViewModel @Inject constructor(
         _autoStopState.value = AutoStopUiState()
     }
 
-    private suspend fun saveWorkoutSession() {
+    private suspend fun saveWorkoutSession(completedRepsOverride: Int? = null) {
         val sessionId = currentSessionId ?: return
         val params = _workoutParameters.value
-        val warmup = _repCount.value.warmupReps
-        val working = _repCount.value.workingReps
+        val currentExercise = _loadedRoutine.value?.exercises?.getOrNull(_currentExerciseIndex.value)
+        val isBodyweight = isBodyweightExercise(currentExercise)
+        val warmup = if (isBodyweight) 0 else _repCount.value.warmupReps
+        val working = completedRepsOverride ?: _repCount.value.workingReps
         val duration = System.currentTimeMillis() - workoutStartTime
 
-        // Store per-cable weight for history/PRs.
-        // For Echo mode: use heuristic data (kgMax) which is the actual measured force
-        // For other modes: use totalLoad / 2 from workout metrics
         val isEchoMode = params.workoutType is WorkoutType.Echo
-        val measuredPerCableKg = if (isEchoMode && maxHeuristicKgMax > 0f) {
-            // Echo mode: kgMax from heuristic data is already per-cable force in kg
-            Timber.d("Echo mode: using heuristic kgMax=$maxHeuristicKgMax kg for measured weight")
-            maxHeuristicKgMax
-        } else if (collectedMetrics.isNotEmpty()) {
-            // Other modes: derive from device output (totalLoad / 2)
-            collectedMetrics.maxOf { it.totalLoad } / 2f
-        } else {
-            params.weightPerCableKg // Fallback to configured if no metrics
+        val measuredPerCableKg = when {
+            isBodyweight -> 0f
+            isEchoMode && maxHeuristicKgMax > 0f -> maxHeuristicKgMax
+            collectedMetrics.isNotEmpty() -> collectedMetrics.maxOf { it.totalLoad } / 2f
+            else -> params.weightPerCableKg
         }
-
-        // Use measuredPerCableKg for history display so it shows actual weight lifted,
-        // not the configured weight (which may differ from what the device measured)
 
         val (eccentricLoad, echoLevel) = when (val wt = params.workoutType) {
             is WorkoutType.Echo -> wt.eccentricLoad.percentage to wt.level.levelValue
-            is WorkoutType.Program -> 100 to 2 // Defaults for program modes
+            is WorkoutType.Program -> 100 to 2
         }
 
-        // Get exercise name for history display (avoids DB lookups later)
         val exerciseName = if (params.isJustLift) {
-            null // Just Lift mode doesn't have an exercise name
+            null
         } else {
-            // Try to get from loaded routine first
             _loadedRoutine.value?.exercises?.getOrNull(_currentExerciseIndex.value)?.exercise?.name
-                // Fallback: lookup by ID from exercise repository
                 ?: params.selectedExerciseId?.let { exerciseRepository.getExerciseById(it)?.name }
         }
 
-        // For Single Exercise mode, don't save routineSessionId - these should appear as single sessions in history
-        // Regular routines (Daily Routines) should be grouped together
         val isSingleExercise = isSingleExerciseMode() && !params.isJustLift
         val savedRoutineSessionId = if (isSingleExercise) null else currentRoutineSessionId
         val savedRoutineName = if (isSingleExercise) null else currentRoutineName
 
         val participants = _workoutParticipants.value
-        val effectiveProfileId = if (participants.isNotEmpty()) {
-            participants[_currentParticipantIndex.value % participants.size].id
-        } else {
-            activeProfileId.value
-        }
+        val effectiveProfileId = _activeScheduledTurn.value?.lifterId?.takeIf { it.isNotBlank() }
+            ?: if (participants.isNotEmpty()) {
+                participants[_currentParticipantIndex.value % participants.size].id
+            } else {
+                activeProfileId.value
+            }
 
         val setHeartRate = synchronized(heartRateSamples) { heartRateSamples.toList() }
 
         val session = WorkoutSession(
             id = sessionId,
             timestamp = workoutStartTime,
-            mode = params.workoutType.displayName,
-            reps = params.reps,
-            weightPerCableKg = measuredPerCableKg, // Store actual measured weight for history
-            progressionKg = params.progressionRegressionKg,
+            mode = if (isBodyweight) "Bodyweight" else params.workoutType.displayName,
+            reps = if (isBodyweight && currentExercise?.duration != null) 0 else params.reps,
+            weightPerCableKg = measuredPerCableKg,
+            progressionKg = if (isBodyweight) 0f else params.progressionRegressionKg,
             duration = duration,
-            totalReps = working,  // Exclude warm-up reps from total count
+            totalReps = working,
             warmupReps = warmup,
             workingReps = working,
             isJustLift = params.isJustLift,
@@ -2679,27 +2901,7 @@ class MainViewModel @Inject constructor(
             maxHeartRate = setHeartRate.maxOfOrNull { it.bpm }
         )
 
-        // Check if this is a bodyweight exercise (for logging purposes)
-        val currentExercise = _loadedRoutine.value?.exercises?.getOrNull(_currentExerciseIndex.value)
-        val isBodyweight = isBodyweightExercise(currentExercise)
-
-        Timber.d("💾 SAVING WORKOUT SESSION:")
-        Timber.d("  sessionId: $sessionId")
-        Timber.d("  mode: ${params.workoutType.displayName}")
-        Timber.d("  reps (target): ${params.reps}")
-        Timber.d("  totalReps (actual): $working")
-        Timber.d("  isAMRAP: ${params.isAMRAP}")
-        Timber.d("  isBodyweight: $isBodyweight")
-        Timber.d("  exerciseId: ${params.selectedExerciseId}")
-        Timber.d("  isSingleExercise: $isSingleExercise (routineSessionId will be null for history)")
-        Timber.d("  savedRoutineSessionId: $savedRoutineSessionId")
-        Timber.d("  savedRoutineName: $savedRoutineName")
-        Timber.d("  _loadedRoutine.value: ${_loadedRoutine.value?.name}")
-        Timber.d("  _loadedRoutine.value.id: ${_loadedRoutine.value?.id}")
-        Timber.d("  maxConcentricPerCableKgThisSession=$maxConcentricPerCableKgThisSession, maxEccentricPerCableKgThisSession=$maxEccentricPerCableKgThisSession")
-        if (isBodyweight) {
-            Timber.d("  Note: Bodyweight exercise - working reps is 0 (expected), duration tracked instead")
-        }
+        Timber.d("💾 SAVING WORKOUT SESSION: id=$sessionId, mode=${session.mode}, working=$working, isBodyweight=$isBodyweight")
 
         workoutRepository.saveSession(session)
 
@@ -2715,30 +2917,30 @@ class MainViewModel @Inject constructor(
             }
         }
 
-        // Advance participant rotation and exercise turn count after each saved set
-        if (participants.size > 1) {
-            val newIndex = (_currentParticipantIndex.value + 1) % participants.size
-            _currentParticipantIndex.value = newIndex
+        // Advance legacy participant rotation & exercise turn count (when not using WorkoutSchedule)
+        if (activeSchedule == null) {
+            if (participants.size > 1) {
+                val newIndex = (_currentParticipantIndex.value + 1) % participants.size
+                _currentParticipantIndex.value = newIndex
+            }
+            _exerciseTurnCount.value++
         }
-        _exerciseTurnCount.value++
 
-        if (collectedMetrics.isNotEmpty()) {
+        if (!isBodyweight && collectedMetrics.isNotEmpty()) {
             workoutRepository.saveMetrics(sessionId, collectedMetrics)
         }
         workoutRepository.saveHeartRateSamples(sessionId, setHeartRate)
 
-        // Save exercise defaults for next time (only for Just Lift and Single Exercise modes)
-        // Routines have their own saved configuration and should not interfere with these defaults
         if (params.isJustLift) {
             saveJustLiftDefaultsFromWorkout(effectiveProfileId)
-        } else if (isSingleExerciseMode()) {
+        } else if (isSingleExerciseMode() && !isBodyweight) {
             saveSingleExerciseDefaultsFromWorkout(effectiveProfileId)
         }
 
-        // For multi-participant single exercise mode (and Clean UI workouts): auto-load next performer's defaults
+        // Legacy multi-participant auto-load defaults (skip for bodyweight or Clean UI scheduled workouts)
         val usesPerLifterDefaults = isSingleExerciseMode() ||
             _loadedRoutine.value?.id?.startsWith(CLEAN_WORKOUT_PREFIX) == true
-        if (participants.size > 1 && usesPerLifterDefaults && !params.isJustLift) {
+        if (activeSchedule == null && !isBodyweight && participants.size > 1 && usesPerLifterDefaults && !params.isJustLift) {
             val nextIndex = _currentParticipantIndex.value
             val nextPerformer = participants[nextIndex % participants.size]
             val exerciseId = params.selectedExerciseId
@@ -2765,11 +2967,9 @@ class MainViewModel @Inject constructor(
             }
         }
 
-        // Track personal record if exercise is selected
+        // Track personal record for cable exercises only (never bodyweight or Echo)
         params.selectedExerciseId?.let { exerciseId ->
-            // Only track PRs for completed working sets (not warmups, not just lift, not echo mode)
-            // Echo mode is excluded because it uses adaptive weight (machine calculates)
-            if (working > 0 && !params.isJustLift && !isEchoMode) {
+            if (!isBodyweight && working > 0 && !params.isJustLift && !isEchoMode) {
                 val brokenPRs = workoutRepository.updatePersonalRecordsIfNeeded(
                     exerciseId = exerciseId,
                     weightPerCableKg = measuredPerCableKg,
@@ -2779,13 +2979,14 @@ class MainViewModel @Inject constructor(
                 )
                 if (brokenPRs.isNotEmpty()) {
                     Timber.d("NEW PERSONAL RECORD(S)! Exercise: $exerciseId, Weight: ${measuredPerCableKg}kg, Reps: $working, Types: $brokenPRs")
-                    // Trigger PR celebration
                     viewModelScope.launch {
                         try {
-                            val exercise = exerciseRepository.getExerciseById(exerciseId)
+                            val resolvedName = exerciseName
+                                ?: exerciseRepository.getExerciseById(exerciseId)?.name
+                                ?: "Unknown Exercise"
                             _prCelebrationEvent.emit(
                                 PRCelebrationEvent(
-                                    exerciseName = exercise?.name ?: "Unknown Exercise",
+                                    exerciseName = resolvedName,
                                     weightPerCableKg = measuredPerCableKg,
                                     reps = working,
                                     workoutMode = params.workoutType.displayName,
@@ -2800,9 +3001,9 @@ class MainViewModel @Inject constructor(
             }
         }
 
-        // Phase 2: Progression engine — only for non-Just-Lift, non-Echo, exercise-selected sets
+        // Progression engine — cable exercises only
         params.selectedExerciseId?.let { exerciseId ->
-            if (!params.isJustLift && working > 0 && params.workoutType !is WorkoutType.Echo) {
+            if (!isBodyweight && !params.isJustLift && working > 0 && params.workoutType !is WorkoutType.Echo) {
                 val suggestion = progressionEngine.recordSetResult(
                     profileId = effectiveProfileId,
                     exerciseId = exerciseId,
@@ -2812,8 +3013,6 @@ class MainViewModel @Inject constructor(
                 )
                 if (suggestion != null) {
                     Timber.d("Progression suggestion for $exerciseId: ${params.weightPerCableKg} → $suggestion kg")
-                    // Store as a suggestion — the UI can surface this as a nudge next session.
-                    // Does not auto-apply; user remains in control.
                 }
             }
         }
@@ -3115,6 +3314,13 @@ class MainViewModel @Inject constructor(
         _repRanges.value = null
         _currentSetIndex.value = 0
         _exerciseTurnCount.value = 0
+        _isCurrentExerciseBodyweight.value = false
+        _bodyweightTimerState.value = null
+        activeSchedule = null
+        _activeScheduledTurn.value = null
+        _currentTurnIndex.value = 0
+        restAutoAdvancePaused = false
+        pendingBodyweightCompletedReps = null
         resetAutoStopState()
         Timber.d("Reset for new workout - state returned to Idle")
     }
@@ -3185,6 +3391,11 @@ class MainViewModel @Inject constructor(
      */
     fun loadRoutine(routine: Routine) {
         turnLoads = emptyMap()
+        activeSchedule = null
+        _activeScheduledTurn.value = null
+        _currentTurnIndex.value = 0
+        restAutoAdvancePaused = false
+        pendingBodyweightCompletedReps = null
         if (routine.exercises.isEmpty()) {
             Timber.w("Cannot load routine with no exercises")
             return

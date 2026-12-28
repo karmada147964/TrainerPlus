@@ -3,6 +3,7 @@ package nl.nielsnotsmurf.cleanui.gateway
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flowOf
+import nl.nielsnotsmurf.cleanui.logic.WorkoutSchedule
 import nl.nielsnotsmurf.cleanui.model.LiveWorkout
 import nl.nielsnotsmurf.cleanui.model.EchoLevelChoice
 import nl.nielsnotsmurf.cleanui.model.ExerciseCard
@@ -103,6 +104,17 @@ interface TrainerGateway {
     fun startWorkout(name: String, plans: List<SetPlan>, onStarted: () -> Unit, onFailed: (String) -> Unit) =
         startExercise(plans.first(), onStarted, onFailed)
 
+    /**
+     * Starts a compiled [WorkoutSchedule] supporting standalone sets, duplicate exercises,
+     * alternating supersets, and zero-BLE bodyweight sets.
+     */
+    fun startScheduledWorkout(
+        name: String,
+        schedule: WorkoutSchedule,
+        onStarted: () -> Unit,
+        onFailed: (String) -> Unit
+    ) = startWorkout(name, schedule.plans, onStarted, onFailed)
+
     /** Live state of the set on the trainer, or null when the host has none to share. */
     val liveWorkout: Flow<LiveWorkout?> get() = flowOf(null)
 
@@ -133,8 +145,17 @@ interface TrainerGateway {
     fun moveSet(delta: Int) {}
     /** During rest: the coming set becomes the first set of the next (1) or previous (-1) exercise. */
     fun moveExercise(delta: Int) {}
-    /** Loads per cable for the coming sets of [exerciseId], per lifter id, in set order. */
-    fun setUpcomingLoads(exerciseId: String, loadsByLifter: Map<String, List<Float>>) {}
+    /** Loads per cable for the coming sets of slot [planId], per lifter id, in set order. */
+    fun setUpcomingLoads(planId: String, loadsByLifter: Map<String, List<Float>>) {}
+
+    /**
+     * Completes an active bodyweight set without sending BLE commands. For rep-based sets,
+     * [completedReps] is the user-confirmed rep count; for timed sets finished early, 0.
+     */
+    fun completeBodyweightSet(completedReps: Int = 0) {}
+
+    /** Holds autoplay rest auto-advance while a mid-rest choice dialog is open. */
+    fun pauseRestAutoAdvance(paused: Boolean) {}
 
     /** Exercises of the 1RM test, in order: the main lift for each muscle group. */
     val oneRepMaxTestExercises: List<TestAnchor>

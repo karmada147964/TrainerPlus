@@ -101,6 +101,35 @@ object WorkoutBuilder {
         return exercises.sortedBy { order.indexOf(it.equipment.lowercase()) }
     }
 
+    /**
+     * Groups routine items by equipment while treating every contiguous superset group as one
+     * indivisible block so linking is never broken.
+     */
+    fun orderBlocksByEquipment(
+        items: List<RoutineItem>,
+        exerciseById: Map<String, ExerciseCard>
+    ): List<RoutineItem> {
+        val blocks = mutableListOf<List<RoutineItem>>()
+        var i = 0
+        while (i < items.size) {
+            val g = items[i].supersetGroupId
+            if (g == null) {
+                blocks += listOf(items[i])
+                i++
+            } else {
+                val start = i
+                while (i < items.size && items[i].supersetGroupId == g) i++
+                blocks += items.subList(start, i)
+            }
+        }
+        fun blockEquipment(block: List<RoutineItem>): String =
+            block.firstNotNullOfOrNull { item ->
+                exerciseById[item.exerciseId]?.takeUnless { it.isBodyweight }?.equipment?.lowercase()
+            } ?: block.firstOrNull()?.let { exerciseById[it.exerciseId]?.equipment?.lowercase() }.orEmpty()
+        val order = blocks.map(::blockEquipment).distinct()
+        return blocks.sortedBy { order.indexOf(blockEquipment(it)) }.flatten()
+    }
+
     /** Equipment changes in [exercises], as done in this order. */
     fun equipmentSwitches(exercises: List<ExerciseCard>): Int =
         exercises.zipWithNext().count { (a, b) -> !a.equipment.equals(b.equipment, ignoreCase = true) }
@@ -118,7 +147,11 @@ object WorkoutBuilder {
         skipped: Set<String> = emptySet()
     ): ExerciseCard? {
         val candidates = pool
-            .filter { it.region == current.region && !it.isBodyweight && !isIn(it, workout) }
+            .filter {
+                it.region == current.region &&
+                    (if (current.isBodyweight) it.isBodyweight else !it.isBodyweight) &&
+                    !isIn(it, workout)
+            }
             .distinctBy(::sameKey)
         val fresh = candidates.filter { sameKey(it) !in skipped }.ifEmpty { candidates }
         val other = fresh.filter { !it.equipment.equals(current.equipment, ignoreCase = true) }

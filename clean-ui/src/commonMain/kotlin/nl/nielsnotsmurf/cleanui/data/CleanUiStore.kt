@@ -3,6 +3,8 @@ package nl.nielsnotsmurf.cleanui.data
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import nl.nielsnotsmurf.cleanui.logic.CustomExercise
+import nl.nielsnotsmurf.cleanui.logic.CustomExercises
 import nl.nielsnotsmurf.cleanui.logic.OneRepMaxMap
 import nl.nielsnotsmurf.cleanui.logic.Routine
 import nl.nielsnotsmurf.cleanui.logic.Routines
@@ -45,13 +47,19 @@ class CleanUiStore(
 
     /**
      * Puts back values from [snapshot]; values the file doesn't hold stay as they are.
-     * Routines are merged by id (the file's version wins) so routines made here since the export aren't lost.
+     * Routines and custom exercises are merged by id (the file's version wins) so items made here
+     * since the export aren't lost.
      */
     suspend fun restore(values: Map<String, Any>) {
         kv.edit { current ->
-            val merged = mergeRoutines(current[ROUTINES.name] as? String, values[ROUTINES.name] as? String)
+            val mergedRoutines = mergeRoutines(current[ROUTINES.name] as? String, values[ROUTINES.name] as? String)
+            val mergedCustom = mergeCustomExercises(
+                current[CUSTOM_EXERCISES.name] as? String,
+                values[CUSTOM_EXERCISES.name] as? String
+            )
             current.putAll(values)
-            if (merged != null) current[ROUTINES.name] = merged
+            if (mergedRoutines != null) current[ROUTINES.name] = mergedRoutines
+            if (mergedCustom != null) current[CUSTOM_EXERCISES.name] = mergedCustom
         }
     }
 
@@ -60,6 +68,37 @@ class CleanUiStore(
         val fromFile = Routines.decode(file)
         val keep = Routines.decode(local).filter { l -> fromFile.none { it.id == l.id } }
         return Routines.encode(keep + fromFile)
+    }
+
+    private fun mergeCustomExercises(local: String?, file: String?): String? {
+        if (file == null) return null
+        val fromFile = CustomExercises.decode(file)
+        val localList = CustomExercises.decode(local)
+        return CustomExercises.encode(CustomExercises.merge(localList, fromFile))
+    }
+
+    /** User-created custom exercises shared across lifters on this device. */
+    val customExercises: Flow<List<CustomExercise>> = kv.data.map { CustomExercises.decode(it[CUSTOM_EXERCISES]) }
+
+    suspend fun saveCustomExercises(exercises: List<CustomExercise>) {
+        kv.edit { it[CUSTOM_EXERCISES] = CustomExercises.encode(exercises) }
+    }
+
+    /**
+     * Removes all stored 1RM, workout-only 1RM, and last-% keys referencing [exerciseId] across
+     * every lifter (used when deleting a custom exercise or flipping it from Cable to Bodyweight).
+     */
+    suspend fun clearExerciseKeys(exerciseId: String) {
+        val suffix = "$SEP$exerciseId"
+        val pctKey = "$PCT_PREFIX$exerciseId"
+        kv.edit { prefs ->
+            val toRemove = prefs.keys.filter { key ->
+                key == pctKey ||
+                    ((key.startsWith(ORM_PREFIX) || key.startsWith(ORM_EX_PREFIX) ||
+                        key.startsWith(SRC_PREFIX) || key.startsWith(AT_PREFIX)) && key.endsWith(suffix))
+            }
+            toRemove.forEach { prefs.remove(it) }
+        }
     }
 
     /** Stored 1RMs as lifterId -> exerciseId -> 1RM. */
@@ -253,13 +292,6 @@ class CleanUiStore(
         kv.edit { it[TRECK_PROMO_DISMISSED] = true }
     }
 
-    /** When the "Cable is now in the store" notice may show again. */
-    val storeMoveNext: Flow<Long> = kv.data.map { it[STORE_MOVE_NEXT] ?: 0L }
-
-    suspend fun setStoreMoveNext(at: Long) {
-        kv.edit { it[STORE_MOVE_NEXT] = at }
-    }
-
     private fun prefixed(prefix: String): Flow<Map<String, String>> =
         kv.data.map { prefs ->
             prefs.mapNotNull { (name, value) ->
@@ -288,11 +320,11 @@ class CleanUiStore(
         private val ONBOARDED = Key<Boolean>("onboarded")
         private val LAST_ACCOUNT = Key<String>("last_account")
         private val ROUTINES = Key<String>("routines")
+        private val CUSTOM_EXERCISES = Key<String>("custom_exercises")
         private val DONATE_MONTH = Key<Int>("donate_month")
         private val DONATE_SNOOZE = Key<Long>("donate_snooze")
         private val DONATE_NO_EXTRA = Key<Boolean>("donate_no_extra")
         private val TRECK_PROMO_DISMISSED = Key<Boolean>("treck_promo_dismissed")
-        private val STORE_MOVE_NEXT = Key<Long>("store_move_next")
         private const val PIN_PREFIX = "pin|"
         private const val TOUR_PREFIX = "tour|"
         private const val ORM_PREFIX = "orm|"

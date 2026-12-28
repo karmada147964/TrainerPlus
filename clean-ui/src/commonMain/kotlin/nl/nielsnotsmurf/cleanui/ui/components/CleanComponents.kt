@@ -528,11 +528,38 @@ fun ExerciseRow(
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(exercise.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        exercise.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (exercise.isCustom) {
+                        Text(
+                            "CUSTOM",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                            color = CleanColors.Muted,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(CleanColors.Surface)
+                                .border(1.dp, CleanColors.Line, RoundedCornerShape(50))
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
                 Text(subtitle, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Spacer(Modifier.width(8.dp))
-            OneRepMaxColumn(lifters, oneRepMaxFor, unit, exercise.cables)
+            if (exercise.isBodyweight) {
+                Tag("Bodyweight")
+            } else {
+                OneRepMaxColumn(lifters, oneRepMaxFor, unit, exercise.cables)
+            }
             trailing?.invoke()
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(CleanColors.Line))

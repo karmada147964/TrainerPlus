@@ -13,7 +13,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-PACKAGE = "nl.nielsnotsmurf.cable"
+PACKAGE = os.environ.get("APP_ID") or "nl.nielsnotsmurf.cable"
 PREFIX = f"stats/installs/installs_{PACKAGE}_"
 KINDS = ("_overview.csv", "_country.csv")
 

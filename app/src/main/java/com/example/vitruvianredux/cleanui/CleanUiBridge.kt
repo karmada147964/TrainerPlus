@@ -41,6 +41,8 @@ import nl.nielsnotsmurf.cleanui.logic.ExerciseSearch
 import nl.nielsnotsmurf.cleanui.logic.LoadCalculator
 import nl.nielsnotsmurf.cleanui.logic.OneRepMaxTest
 import nl.nielsnotsmurf.cleanui.logic.DropSet
+import nl.nielsnotsmurf.cleanui.logic.ScheduledTurn
+import nl.nielsnotsmurf.cleanui.logic.WorkoutSchedule
 import nl.nielsnotsmurf.cleanui.model.EchoLevelChoice
 import nl.nielsnotsmurf.cleanui.model.ExerciseCard
 import nl.nielsnotsmurf.cleanui.model.LastPlan
@@ -137,8 +139,16 @@ class CleanUiBridge(
             routine, index, bodyweight, performer, setDisplay ->
             RoutineInputs(routine, index, bodyweight, performer, setDisplay)
         },
-        vm.autoStopState
-    ) { a, b, autoStop ->
+        combine(
+            vm.autoStopState,
+            vm.activeScheduledTurn,
+            vm.bodyweightTimerState,
+            vm.restSessionId,
+            combine(vm.profiles, vm.activeProfileId) { p, activeId -> p to activeId }
+        ) { autoStop, scheduledTurn, bwTimer, restSessionId, (profiles, activeProfileId) ->
+            ScheduleInputs(autoStop, scheduledTurn, bwTimer, restSessionId, profiles, activeProfileId)
+        }
+    ) { a, b, c ->
         val st = a.state
         val phase = when (st) {
             WorkoutState.Initializing -> LivePhase.STARTING
@@ -150,41 +160,73 @@ class CleanUiBridge(
             else -> LivePhase.OTHER
         }
         val exercises = b.routine?.exercises.orEmpty()
+        val currentRoutineEx = c.scheduledTurn?.let { exercises.getOrNull(it.planIndex) }
+            ?: exercises.getOrNull(b.index)
+        val isBw = b.bodyweight || (currentRoutineEx != null && (
+            currentRoutineEx.exercise.equipment.isBlank() ||
+                currentRoutineEx.exercise.equipment.equals("bodyweight", ignoreCase = true)
+            ))
+        val configuredDuration = currentRoutineEx?.duration?.takeIf { it > 0 }
+        val isTimed = configuredDuration != null
         val position = a.metric?.let { m ->
             val lo = a.ranges?.minPosA
             val hi = a.ranges?.maxPosA
             if (lo != null && hi != null && hi - lo > 1f) ((m.positionA - lo) / (hi - lo)).coerceIn(0f, 1f) else null
         }
+        // Solo-workout bugfix: MainViewModel.currentPerformer is null for 1 lifter, so fall back
+        // to the active scheduled turn's lifter or activeProfileId so 1RM updates always work.
+        val effectiveLifter = b.performer
+            ?: c.scheduledTurn?.lifterId?.let { id -> c.profiles.firstOrNull { it.id == id } }
+            ?: c.profiles.firstOrNull { it.id == c.activeProfileId }
+            ?: c.profiles.firstOrNull()
+        val setNumber = c.scheduledTurn?.let { it.setIndex + 1 }
+            ?: (st as? WorkoutState.Resting)?.let { it.currentSet + 1 }
+            ?: b.setDisplay?.first
+            ?: (vm.currentSetIndex.value + 1).takeIf { currentRoutineEx != null }
+            ?: 0
+        val totalSets = c.scheduledTurn?.totalSetsForExercise
+            ?: (st as? WorkoutState.Resting)?.totalSets
+            ?: b.setDisplay?.second
+            ?: currentRoutineEx?.setReps?.size
+            ?: 0
+        val restRemaining = (st as? WorkoutState.Resting)?.restSecondsRemaining ?: 0
         LiveWorkout(
             phase = phase,
-            exerciseName = exercises.getOrNull(b.index)?.exercise?.name.orEmpty(),
+            exerciseName = currentRoutineEx?.exercise?.name.orEmpty(),
             countdown = (st as? WorkoutState.Countdown)?.secondsRemaining ?: 0,
             reps = a.reps.workingReps + vm.dropCarried,
-            targetReps = a.params.reps.takeIf { it > 0 && !a.params.isJustLift && !a.params.isAMRAP },
+            targetReps = if (isTimed) null else a.params.reps.takeIf { it > 0 && !a.params.isJustLift && !a.params.isAMRAP },
             warmupReps = a.reps.warmupReps,
             warmupTarget = a.params.warmupReps,
-            warmupDone = a.reps.isWarmupComplete || a.params.warmupReps == 0,
-            loadKg = a.params.weightPerCableKg,
-            liveLoadKg = a.metric?.let { maxOf(it.loadA, it.loadB) } ?: 0f,
-            position = position,
-            // Resting counts the coming set from 0.
-            setNumber = (st as? WorkoutState.Resting)?.let { it.currentSet + 1 } ?: b.setDisplay?.first ?: 0,
-            totalSets = (st as? WorkoutState.Resting)?.totalSets ?: b.setDisplay?.second ?: 0,
-            restSeconds = (st as? WorkoutState.Resting)?.restSecondsRemaining ?: 0,
+            warmupDone = a.reps.isWarmupComplete || a.params.warmupReps == 0 || isBw,
+            loadKg = if (isBw) 0f else a.params.weightPerCableKg,
+            liveLoadKg = if (isBw) 0f else (a.metric?.let { maxOf(it.loadA, it.loadB) } ?: 0f),
+            position = if (isBw) null else position,
+            setNumber = setNumber,
+            totalSets = totalSets,
+            restSeconds = restRemaining,
             nextName = (st as? WorkoutState.Resting)?.nextExerciseName.orEmpty(),
             isLastExercise = (st as? WorkoutState.Resting)?.isLastExercise ?: (b.index >= exercises.size - 1),
-            lifterId = b.performer?.id,
-            lifterName = b.performer?.name,
-            lifterColorArgb = b.performer?.colorInt,
+            lifterId = effectiveLifter?.id,
+            lifterName = effectiveLifter?.name,
+            lifterColorArgb = effectiveLifter?.colorInt,
             doneReps = (st as? WorkoutState.SetSummary)?.repCount ?: a.reps.workingReps,
-            peakPower = (st as? WorkoutState.SetSummary)?.peakPower ?: 0f,
-            avgPower = (st as? WorkoutState.SetSummary)?.averagePower ?: 0f,
-            bodyweight = b.bodyweight,
-            autoStopSeconds = autoStop.secondsRemaining.takeIf { autoStop.isActive && st == WorkoutState.Active },
+            peakPower = if (isBw) 0f else ((st as? WorkoutState.SetSummary)?.peakPower ?: 0f),
+            avgPower = if (isBw) 0f else ((st as? WorkoutState.SetSummary)?.averagePower ?: 0f),
+            bodyweight = isBw,
+            autoStopSeconds = c.autoStop.secondsRemaining.takeIf { c.autoStop.isActive && st == WorkoutState.Active && !isBw },
             lastReps = if (st is WorkoutState.Resting) vm.lastSetReps.value else null,
-            mode = a.params.workoutType.toClean(),
-            amrap = a.params.isAMRAP,
-            eccentricPercent = (a.params.workoutType as? WorkoutType.Echo)?.eccentricLoad?.percentage ?: 100
+            mode = if (isBw) null else a.params.workoutType.toClean(),
+            amrap = !isTimed && a.params.isAMRAP,
+            eccentricPercent = (a.params.workoutType as? WorkoutType.Echo)?.eccentricLoad?.percentage ?: 100,
+            isTimed = isTimed,
+            timerRemainingSeconds = if (isTimed) (c.bwTimer?.first ?: configuredDuration) else null,
+            timerTotalSeconds = if (isTimed) (c.bwTimer?.second ?: configuredDuration) else null,
+            planId = c.scheduledTurn?.planId ?: currentRoutineEx?.id.orEmpty(),
+            exerciseId = c.scheduledTurn?.exerciseId ?: currentRoutineEx?.exercise?.id.orEmpty(),
+            supersetLabel = c.scheduledTurn?.supersetLabel,
+            isTransitionRest = c.scheduledTurn?.isTransitionRest == true && restRemaining > 0,
+            restSessionId = c.restSessionId
         )
     }
 
@@ -210,8 +252,10 @@ class CleanUiBridge(
     override fun restartSet() = vm.restartSet()
     override fun moveSet(delta: Int) = vm.moveUpcomingSet(delta)
     override fun moveExercise(delta: Int) = vm.moveUpcomingExercise(delta)
-    override fun setUpcomingLoads(exerciseId: String, loadsByLifter: Map<String, List<Float>>) =
-        vm.setUpcomingLoads(exerciseId, loadsByLifter)
+    override fun setUpcomingLoads(planId: String, loadsByLifter: Map<String, List<Float>>) =
+        vm.setUpcomingLoads(planId, loadsByLifter)
+    override fun completeBodyweightSet(completedReps: Int) = vm.completeBodyweightSet(completedReps)
+    override fun pauseRestAutoAdvance(paused: Boolean) = vm.pauseRestAutoAdvance(paused)
 
     override val liveHeartRate: Flow<Int?> = vm.currentHeartRate
 
@@ -280,112 +324,131 @@ class CleanUiBridge(
             ?.weightPerCableKg
 
     override fun startExercise(plan: SetPlan, onStarted: () -> Unit, onFailed: (String) -> Unit) =
-        startRoutine(
-            id = "${MainViewModel.TEMP_SINGLE_EXERCISE_PREFIX}${UUID.randomUUID()}",
+        startScheduledWorkout(
             name = "Single Exercise: ${plan.exercise.name}",
-            plans = listOf(plan),
+            schedule = WorkoutSchedule.build(listOf(plan)),
             onStarted = onStarted,
             onFailed = onFailed
         )
 
     override fun startWorkout(name: String, plans: List<SetPlan>, onStarted: () -> Unit, onFailed: (String) -> Unit) =
-        startRoutine(
-            id = "${MainViewModel.CLEAN_WORKOUT_PREFIX}${UUID.randomUUID()}",
+        startScheduledWorkout(
             name = name,
-            plans = plans,
+            schedule = WorkoutSchedule.build(plans),
             onStarted = onStarted,
             onFailed = onFailed
         )
 
-    private fun startRoutine(
-        id: String,
+    override fun startScheduledWorkout(
         name: String,
-        plans: List<SetPlan>,
+        schedule: WorkoutSchedule,
         onStarted: () -> Unit,
         onFailed: (String) -> Unit
     ) {
+        if (schedule.plans.isEmpty() || schedule.turns.isEmpty()) {
+            onFailed("Nothing to train")
+            return
+        }
+        val id = if (schedule.plans.size == 1) {
+            "${MainViewModel.TEMP_SINGLE_EXERCISE_PREFIX}${UUID.randomUUID()}"
+        } else {
+            "${MainViewModel.CLEAN_WORKOUT_PREFIX}${UUID.randomUUID()}"
+        }
+        val hasDuplicates = schedule.plans.size > 1 &&
+            schedule.plans.map { it.exercise.id }.distinct().size < schedule.plans.size
         scope.launch {
             try {
                 vm.setWarmupReps(store.warmupReps.first())
-                val exercises = plans.mapIndexed { index, plan -> routineExerciseFor(plan, index) }
-                vm.loadRoutine(
+                val exercises = schedule.plans.mapIndexed { index, plan ->
+                    routineExerciseFor(plan, index, saveDefaults = !plan.exercise.isBodyweight && !hasDuplicates)
+                }
+                vm.loadScheduledRoutine(
                     Routine(
                         id = id,
                         name = name,
                         description = "Started from the Clean UI",
                         exercises = exercises
-                    )
+                    ),
+                    schedule
                 )
-                // Every lifter's own loads, so the rotation never falls back to the first lifter's.
-                plans.forEach { plan ->
-                    vm.setUpcomingLoads(plan.exercise.id, plan.loads.associate { it.lifterId to it.setWeightsKg })
+                // Every lifter's own loads keyed by slot planId (immune to duplicate exercises).
+                schedule.plans.forEach { plan ->
+                    if (!plan.exercise.isBodyweight) {
+                        vm.setUpcomingLoads(plan.planId, plan.loads.associate { it.lifterId to it.setWeightsKg })
+                    }
                 }
-                vm.ensureConnection(
-                    onConnected = {
-                        // The first set waits on the Continue screen, where the set or exercise can still be changed.
-                        vm.holdBeforeFirstSet()
-                        onStarted()
-                    },
-                    onFailed = { onFailed("Couldn't reach the trainer. Check it's switched on and nearby.") }
-                )
+                val anyCable = schedule.plans.any { !it.exercise.isBodyweight }
+                val firstIsBodyweight = schedule.plans[schedule.turns.first().planIndex].exercise.isBodyweight
+                if (!anyCable || firstIsBodyweight) {
+                    // Pure bodyweight or bodyweight-first: start immediately with zero BLE requirements.
+                    vm.holdBeforeFirstSet()
+                    onStarted()
+                } else {
+                    vm.ensureConnection(
+                        onConnected = {
+                            vm.holdBeforeFirstSet()
+                            onStarted()
+                        },
+                        onFailed = { onFailed("Couldn't reach the trainer. Check it's switched on and nearby.") }
+                    )
+                }
             } catch (e: Exception) {
-                Timber.e(e, "Clean UI failed to start exercise")
-                onFailed("Couldn't start this exercise: ${e.message}")
+                Timber.e(e, "Clean UI failed to start workout")
+                onFailed("Couldn't start this workout: ${e.message}")
             }
         }
     }
 
-    private suspend fun routineExerciseFor(plan: SetPlan, orderIndex: Int): RoutineExercise {
+    private suspend fun routineExerciseFor(plan: SetPlan, orderIndex: Int, saveDefaults: Boolean): RoutineExercise {
         val exercise = plan.exercise.toExercise()
+        val bw = plan.exercise.isBodyweight
         val cableConfig = runCatching { CableConfiguration.valueOf(plan.cableConfig) }
             .getOrDefault(exercise.resolveDefaultCableConfig())
         val workoutType = plan.toWorkoutType()
-        // AMRAP sets are null reps, as in the classic exercise config.
         val setReps: List<Int?> = plan.sets.map { if (it.kind == SetKind.AMRAP) null else it.reps }
         val rest = plan.sets.map { it.restSeconds }
         val isAmrap = plan.sets.any { it.kind == SetKind.AMRAP }
         val perSetRest = rest.distinct().size > 1
 
-        // Each lifter's loads go in as their per-exercise defaults. The existing
-        // rotation loads the next performer's defaults after every set, so this is
-        // what makes everyone lift their own % of 1RM, set by set.
-        plan.loads.forEach { load ->
-            preferencesManager.saveSingleExerciseDefaults(
-                SingleExerciseDefaults(
-                    exerciseId = plan.exercise.id,
-                    cableConfig = cableConfig.name,
-                    workoutModeId = WorkoutModeId.fromWorkoutType(workoutType),
-                    setReps = setReps,
-                    weightPerCableKg = load.weightPerCableKg,
-                    setWeightsPerCableKg = load.setWeightsKg.takeIf { it.size == setReps.size }.orEmpty(),
-                    progressionKg = plan.progressionKg,
-                    setRestSeconds = rest,
-                    perSetRestTime = perSetRest,
-                    eccentricLoadPercentage = plan.eccentricLoadPercent,
-                    echoLevelValue = plan.echoLevel.toApp().levelValue,
-                    duration = plan.durationSeconds,
-                    isAMRAP = isAmrap
-                ),
-                profileId = load.lifterId
-            )
+        if (saveDefaults && !bw) {
+            plan.loads.forEach { load ->
+                preferencesManager.saveSingleExerciseDefaults(
+                    SingleExerciseDefaults(
+                        exerciseId = plan.exercise.id,
+                        cableConfig = cableConfig.name,
+                        workoutModeId = WorkoutModeId.fromWorkoutType(workoutType),
+                        setReps = setReps,
+                        weightPerCableKg = load.weightPerCableKg,
+                        setWeightsPerCableKg = load.setWeightsKg.takeIf { it.size == setReps.size }.orEmpty(),
+                        progressionKg = plan.progressionKg,
+                        setRestSeconds = rest,
+                        perSetRestTime = perSetRest,
+                        eccentricLoadPercentage = plan.eccentricLoadPercent,
+                        echoLevelValue = plan.echoLevel.toApp().levelValue,
+                        duration = plan.durationSeconds,
+                        isAMRAP = isAmrap
+                    ),
+                    profileId = load.lifterId
+                )
+            }
         }
 
         val first = plan.loads.first()
         return RoutineExercise(
-            id = UUID.randomUUID().toString(),
+            id = plan.planId,
             exercise = exercise,
             cableConfig = cableConfig,
             orderIndex = orderIndex,
             setReps = setReps,
-            weightPerCableKg = first.weightPerCableKg,
-            setWeightsPerCableKg = first.setWeightsKg.takeIf { it.size == setReps.size }.orEmpty(),
-            progressionKg = plan.progressionKg,
+            weightPerCableKg = if (bw) 0f else first.weightPerCableKg,
+            setWeightsPerCableKg = if (bw) emptyList() else first.setWeightsKg.takeIf { it.size == setReps.size }.orEmpty(),
+            progressionKg = if (bw) 0f else plan.progressionKg,
             setRestSeconds = rest,
             workoutType = workoutType,
             eccentricLoad = eccentricLoad(plan.eccentricLoadPercent),
             echoLevel = plan.echoLevel.toApp(),
             duration = plan.durationSeconds,
-            isAMRAP = isAmrap,
+            isAMRAP = isAmrap && plan.durationSeconds == null,
             perSetRestTime = perSetRest
         )
     }
@@ -462,14 +525,17 @@ class CleanUiBridge(
                 exerciseName = s.exerciseName ?: if (s.isJustLift) "Just Lift" else "Workout",
                 timestamp = s.timestamp,
                 mode = s.mode,
-                // Same set count the classic history card shows.
+                // Same set count the classic history card shows; bodyweight always logs 1 set per completed set.
                 sets = when {
+                    s.mode.equals("Bodyweight", ignoreCase = true) -> 1
                     s.reps == 0 -> 1
                     s.workingReps > 0 -> (s.workingReps / s.reps.coerceAtLeast(1)).coerceAtLeast(1)
                     else -> 0
                 },
                 reps = s.workingReps.takeIf { it > 0 } ?: s.totalReps,
-                topKgPerCable = s.weightPerCableKg.takeUnless { s.mode.contains("Echo", ignoreCase = true) },
+                topKgPerCable = s.weightPerCableKg.takeUnless {
+                    s.mode.contains("Echo", ignoreCase = true) || s.mode.equals("Bodyweight", ignoreCase = true)
+                },
                 durationMs = s.duration,
                 avgHeartRate = s.avgHeartRate,
                 maxHeartRate = s.maxHeartRate,
@@ -733,4 +799,13 @@ private data class RoutineInputs(
     val bodyweight: Boolean,
     val performer: UserProfileEntity?,
     val setDisplay: Pair<Int, Int>?
+)
+
+private data class ScheduleInputs(
+    val autoStop: com.example.vitruvianredux.presentation.viewmodel.AutoStopUiState,
+    val scheduledTurn: ScheduledTurn?,
+    val bwTimer: Pair<Int, Int>?,
+    val restSessionId: Long,
+    val profiles: List<UserProfileEntity>,
+    val activeProfileId: String
 )

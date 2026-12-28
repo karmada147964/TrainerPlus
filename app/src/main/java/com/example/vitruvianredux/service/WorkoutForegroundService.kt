@@ -36,10 +36,11 @@ class WorkoutForegroundService : Service() {
         }
 
         fun stopWorkoutService(context: Context) {
-            val intent = Intent(context, WorkoutForegroundService::class.java).apply {
-                action = ACTION_STOP_WORKOUT
-            }
-            context.startService(intent)
+            // Use stopService rather than startService so Android 12+ never throws
+            // BackgroundServiceStartNotAllowedException when stopping while backgrounded.
+            runCatching {
+                context.stopService(Intent(context, WorkoutForegroundService::class.java))
+            }.onFailure { Timber.w(it, "Failed to stop WorkoutForegroundService") }
         }
     }
 
@@ -110,6 +111,7 @@ class WorkoutForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         super.onDestroy()
         Timber.d("Workout foreground service destroyed")
     }

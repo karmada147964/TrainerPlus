@@ -38,7 +38,13 @@ private fun stopRestTrack() {
     restTrack = null
 }
 
-internal actual fun schedulePcm(sfx: Sfx, delayMs: Long, render: () -> ShortArray) {
+internal actual fun schedulePcm(
+    sfx: Sfx,
+    delayMs: Long,
+    sessionId: Long,
+    nextExerciseName: String,
+    render: () -> ShortArray
+) {
     cancelScheduledPcm()
     val delay = delayMs.coerceAtLeast(0L)
     val queuedAt = SystemClock.elapsedRealtime()
@@ -80,6 +86,10 @@ internal actual fun cancelScheduledPcm() {
     pending = null
     releaseWake()
     executor.execute { stopRestTrack() }
+}
+
+actual fun setWebKeepAliveEnabled(enabled: Boolean) {
+    // No-op on Android: AudioTrack + PARTIAL_WAKE_LOCK handle background rest audio natively.
 }
 
 /**

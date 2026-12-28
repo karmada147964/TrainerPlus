@@ -1,7 +1,5 @@
 package nl.nielsnotsmurf.webapp
 
-import nl.nielsnotsmurf.cleanui.logic.DropSet
-import nl.nielsnotsmurf.cleanui.logic.FailureDetector
 import com.example.vitruvianredux.data.baseline.AnchorExerciseConfig
 import com.example.vitruvianredux.util.ColorSchemes
 import kotlinx.coroutines.CancellationException
@@ -22,6 +20,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import nl.nielsnotsmurf.cleanui.gateway.TrainerGateway
+import nl.nielsnotsmurf.cleanui.logic.DropSet
+import nl.nielsnotsmurf.cleanui.logic.FailureDetector
+import nl.nielsnotsmurf.cleanui.logic.WorkoutSchedule
 import nl.nielsnotsmurf.cleanui.model.CleanSettings
 import nl.nielsnotsmurf.cleanui.model.EchoLevelChoice
 import nl.nielsnotsmurf.cleanui.model.ExerciseCard
@@ -41,6 +42,8 @@ import nl.nielsnotsmurf.cleanui.model.TrainerConnection
 import nl.nielsnotsmurf.cleanui.model.TrainingMode
 import nl.nielsnotsmurf.cleanui.model.WeightUnit
 import nl.nielsnotsmurf.cleanui.platform.nowMillis
+import nl.nielsnotsmurf.cleanui.sound.WebRestClock
+import nl.nielsnotsmurf.cleanui.sound.setWebMediaSkipRestHandler
 import nl.nielsnotsmurf.cleanui.trainer.TrainerProtocol
 import kotlin.math.PI
 import kotlin.math.abs
@@ -50,7 +53,8 @@ import kotlin.math.sin
  * The browser's TrainerGateway. Profiles, history and settings live in localStorage and the
  * exercise library is the one the app bundles. The trainer and heart rate straps connect over
  * Web Bluetooth with the app's own protocol (TrainerProtocol). Without Web Bluetooth (Safari,
- * iOS home screen), or when the device picker is cancelled, a simulated trainer runs the set.
+ * iOS home screen), or when the device picker is cancelled, a simulated trainer runs cable sets.
+ * Bodyweight sets always execute load-free with zero BLE traffic.
  */
 class WebTrainerGateway(private val library: ExerciseLibrary) : TrainerGateway {
     private val scope: CoroutineScope = MainScope()
@@ -94,14 +98,12 @@ class WebTrainerGateway(private val library: ExerciseLibrary) : TrainerGateway {
     )
     override val connection: Flow<TrainerConnection> = connectionState
 
-    /** Connects on the first start, like the app does; a cancelled picker means simulated. */
+    /** Connects on the first cable start, like the app does; a cancelled picker means simulated. */
     private suspend fun ensureTrainer(): Boolean {
         if (!bluetooth || trainer != null || simulating) return true
         connectionState.value = TrainerConnection.Connecting
         leaving = false
         return try {
-            // The trainer picked earlier in this tab connects again without the picker.
-            // Not after a failed picker: the quiet try takes time, and the picker needs a fresh tap.
             val link = (if (pickNext) null else TrainerLink.reconnect(onReps = { repCounters.value = it }, onGone = ::trainerGone))
                 ?: run { pickNext = true; TrainerLink.connect(onReps = { repCounters.value = it }, onGone = ::trainerGone) }
             pickNext = false
@@ -116,29 +118,22 @@ class WebTrainerGateway(private val library: ExerciseLibrary) : TrainerGateway {
         }
     }
 
-    /** The quiet reconnect failed and the picker didn't open (it needs a tap): the next tap opens it straight away. */
     private var pickNext = false
 
     private fun trainerGone() {
         trainer = null
-        // Switched to the simulated trainer: the dropped link isn't an error.
         if (simulating) { leaving = false; return }
         connectionState.value = if (leaving) TrainerConnection.Disconnected else TrainerConnection.Failed("Trainer disconnected")
         leaving = false
         endSet?.complete(Unit)
     }
 
-    /** "Not connected" tapped: connects again, also in the middle of a workout (the next set waits for it). */
     override fun connectTrainer() {
         simulating = false
         if (!bluetooth || trainer != null || connectionState.value == TrainerConnection.Connecting) return
         scope.launch { ensureTrainer() }
     }
 
-    /**
-     * Before a set: when the link to a real trainer dropped, connect again (quietly when the browser
-     * still knows it) and wait for it, instead of simulating the rest of the workout.
-     */
     private suspend fun awaitTrainer(waiting: LiveWorkout) {
         if (!bluetooth || trainer != null || simulating || connectionState.value is TrainerConnection.Connected) return
         live.value = waiting.copy(phase = LivePhase.STARTING)
@@ -150,14 +145,7 @@ class WebTrainerGateway(private val library: ExerciseLibrary) : TrainerGateway {
         while (trainer == null && !simulating && connectionState.value !is TrainerConnection.Connected) delay(300)
     }
 
-    /** Set while the user disconnects on purpose, so it isn't shown as an error. */
     private var leaving = false
-
-    /**
-     * Set by "Simulate": sets run on the simulated trainer even with Bluetooth on. Before this, the
-     * only way in was cancelling the device picker, which a phone that already knows a trainer
-     * (quiet reconnect, then a picker without a tap that the browser refuses) never reached.
-     */
     private var simulating = false
 
     override val canSimulate: Boolean get() = bluetooth
@@ -172,7 +160,6 @@ class WebTrainerGateway(private val library: ExerciseLibrary) : TrainerGateway {
     override fun disconnectTrainer() {
         simulating = false
         val link = trainer ?: run {
-            // Simulated: back to "not connected", the next start opens the picker again.
             if (bluetooth) connectionState.value = TrainerConnection.Disconnected
             return
         }
@@ -183,14 +170,12 @@ class WebTrainerGateway(private val library: ExerciseLibrary) : TrainerGateway {
         link.disconnect()
     }
 
-    /** Clears this browser's workout history (Settings, "Delete all workouts"). */
     override fun deleteAllWorkouts() = update { it.copy(history = emptyList()) }
 
     override val dataPlatform: String get() = "web"
 
     override suspend fun exportData(): String = json.encodeToString(Saved.serializer(), data.value)
 
-    /** Adds the file's profiles and workouts (same ids are skipped, like the Android app); its settings replace these. */
     override suspend fun importData(data: String): Boolean {
         val file = runCatching { json.decodeFromString(Saved.serializer(), data) }.getOrNull() ?: return false
         update { now ->
@@ -231,7 +216,6 @@ class WebTrainerGateway(private val library: ExerciseLibrary) : TrainerGateway {
 
     val heartRateAvailable: Boolean get() = bluetooth
 
-    /** Opens the browser's picker for a heart rate strap or watch; returns its name or null. */
     suspend fun pairHeartRate(lifterId: String): String? {
         forgetHeartRate(lifterId)
         val link = HeartRateLink.connect(
@@ -321,30 +305,57 @@ class WebTrainerGateway(private val library: ExerciseLibrary) : TrainerGateway {
 
     override fun switchToClassicUi() {}
 
-    // The set: on the trainer over Bluetooth, or simulated
+    // Live execution: unified flat WorkoutSchedule for standalone, supersets, duplicates & bodyweight
 
     override val liveWorkout: Flow<LiveWorkout?> = live
 
     init {
-        // Keeps the screen on while a workout runs (Screen Wake Lock), as the Android app does.
         scope.launch { live.map { it != null && it.phase != LivePhase.FINISHED }.distinctUntilChanged().collect { ScreenWakeLock.keep(it) } }
+        setWebMediaSkipRestHandler { skipRest() }
     }
+
     private val records = MutableSharedFlow<String>(extraBufferCapacity = 8)
     override val personalRecords: Flow<String> = records
     private var job: Job? = null
     private var proceed: CompletableDeferred<Unit>? = null
     private var endSet: CompletableDeferred<Unit>? = null
+    private var bwComplete: CompletableDeferred<Int>? = null
     private var skip: CompletableDeferred<Unit>? = null
+    private var restSessionCounter = 0L
+    private var restAutoAdvancePaused = false
+
+    private var activeSchedule: WorkoutSchedule? = null
+    private var cursorTurn: Int? = null
+    private var runPlans: MutableList<SetPlan> = mutableListOf()
+
+    /** Per-turn manual overrides keyed by flat turnIndex (collision-free across duplicate exercises). */
+    private data class SetOverride(val kg: Float? = null, val reps: Int? = null, val amrap: Boolean? = null)
+    private val overrides = mutableMapOf<Int, SetOverride>()
 
     override fun startExercise(plan: SetPlan, onStarted: () -> Unit, onFailed: (String) -> Unit) =
-        startWorkout(plan.exercise.name, listOf(plan), onStarted, onFailed)
+        startScheduledWorkout(plan.exercise.name, WorkoutSchedule.build(listOf(plan)), onStarted, onFailed)
 
-    override fun startWorkout(name: String, plans: List<SetPlan>, onStarted: () -> Unit, onFailed: (String) -> Unit) {
-        if (plans.isEmpty()) return onFailed("Nothing to train")
-        plans.forEach { remember(it) }
+    override fun startWorkout(name: String, plans: List<SetPlan>, onStarted: () -> Unit, onFailed: (String) -> Unit) =
+        startScheduledWorkout(name, WorkoutSchedule.build(plans), onStarted, onFailed)
+
+    override fun startScheduledWorkout(
+        name: String,
+        schedule: WorkoutSchedule,
+        onStarted: () -> Unit,
+        onFailed: (String) -> Unit
+    ) {
+        if (schedule.turns.isEmpty() || schedule.plans.isEmpty()) return onFailed("Nothing to train")
+        val hasDuplicates = schedule.plans.size > 1 && schedule.plans.map { it.exercise.id }.distinct().size < schedule.plans.size
+        if (!hasDuplicates) {
+            schedule.plans.filterNot { it.exercise.isBodyweight }.forEach { remember(it) }
+        }
+        val firstIsBodyweight = schedule.plans[schedule.turns.first().planIndex].exercise.isBodyweight
+        val anyCable = schedule.plans.any { !it.exercise.isBodyweight }
         scope.launch {
-            if (!ensureTrainer()) return@launch onFailed("Couldn't connect to your Vitruvian")
-            run(plans, attempt = false)
+            if (anyCable && !firstIsBodyweight && !ensureTrainer()) {
+                return@launch onFailed("Couldn't connect to your Vitruvian")
+            }
+            run(schedule, attempt = false)
             onStarted()
         }
     }
@@ -358,165 +369,249 @@ class WebTrainerGateway(private val library: ExerciseLibrary) : TrainerGateway {
         )
         scope.launch {
             if (!ensureTrainer()) return@launch onFailed("Couldn't connect to your Vitruvian")
-            run(listOf(plan), attempt = true)
+            run(WorkoutSchedule.build(listOf(plan)), attempt = true)
             onStarted()
         }
     }
 
-    /**
-     * The workout as a cursor over (exercise, turn), where a turn is one lifter's set. It opens on
-     * the Continue screen for the first set; after each set comes a short summary, then the rest
-     * and (autoplay off) the Continue screen again. During rest and on the Continue screen
-     * [moveSet] and [moveExercise] move the cursor, and the weight, reps and % of the coming set
-     * can be changed, like the app. Every finished set is saved straight away, so ending or
-     * leaving the workout keeps it.
-     */
-    private fun run(original: List<SetPlan>, attempt: Boolean) {
-        job?.cancel()
-        overrides.clear()
-        val plans = original.toMutableList()
-        runPlans = plans
-        val lifters = data.value.lifters.associateBy { it.id }
-        fun order(p: Int) = plans[p].loads.map { it.lifterId }.ifEmpty { data.value.active }.ifEmpty { listOf("") }
-        fun turns(p: Int) = plans[p].sets.size * order(p).size
-        fun baseFor(p: Int, turn: Int): LiveWorkout {
-            val plan = plans[p]
-            val ord = order(p)
-            val s = (turn / ord.size).coerceIn(0, plan.sets.lastIndex)
-            val lifterId = ord[turn % ord.size]
-            val lifter = lifters[lifterId]
-            val spec = specFor(p, turn, plan.sets[s])
-            val kg = overrides[p to turn]?.kg
-                ?: plan.loads.firstOrNull { it.lifterId == lifterId }?.setWeightsKg?.let { it.getOrNull(s) ?: it.lastOrNull() } ?: 0f
-            return LiveWorkout(
-                phase = LivePhase.COUNTDOWN, exerciseName = plan.exercise.name,
-                targetReps = if (spec.kind == SetKind.AMRAP) null else spec.reps,
-                loadKg = kg, liveLoadKg = kg, setNumber = s + 1, totalSets = plan.sets.size,
-                isLastExercise = p == plans.lastIndex, lifterId = lifterId,
-                lifterName = lifter?.name, lifterColorArgb = lifter?.color,
-                nextName = plans.getOrNull(p + 1)?.exercise?.name.orEmpty(),
-                mode = plan.mode, amrap = spec.kind == SetKind.AMRAP, eccentricPercent = plan.eccentricLoadPercent
-            )
-        }
-        turnCount = { turns(it) }
-        navigate = { p, turn, delta, byExercise ->
-            if (byExercise) {
-                (p + delta).coerceIn(0, plans.lastIndex) to 0
-            } else {
-                var e = p
-                var t = turn + delta
-                while (t < 0 && e > 0) { e--; t += turns(e) }
-                while (e < plans.lastIndex && t >= turns(e)) { t -= turns(e); e++ }
-                e to t.coerceIn(0, turns(e)) // turns(last) = past the end: the rest leads to the finish
-            }
-        }
-        job = scope.launch {
-            val groupId = randomId()
-            val started = mutableMapOf<Int, Long>()
-            val done = mutableMapOf<Pair<Int, String>, Pair<Int, Float>>() // (exercise, lifter) -> reps, top kg
-            var p = 0
-            var turn = 0
-            var lastReps: Int? = null
-            fun upcoming(c: Pair<Int, Int>, fallback: LiveWorkout) =
-                if (c.first < plans.size && c.second < turns(c.first)) baseFor(c.first, c.second).copy(lastReps = lastReps)
-                else fallback.copy(lastReps = lastReps)
-            if (!attempt) {
-                // Opens on the Continue screen, so the first set or exercise can still be changed.
-                cursor = 0 to 0
-                rest(0, hold = true) { c -> upcoming(c, baseFor(0, 0)) }
-                val first = cursor ?: (0 to 0)
-                p = first.first
-                turn = first.second
-            }
-            while (p < plans.size && turn < turns(p)) {
-                val plan = plans[p]
-                val spec = specFor(p, turn, plan.sets[turn / order(p).size])
-                val base = baseFor(p, turn)
-                val lifterId = base.lifterId.orEmpty()
-                awaitTrainer(base)
-                for (c in 3 downTo 1) { live.value = base.copy(countdown = c); delay(1000) }
-                val begun = started.getOrPut(p) { nowMillis() }
-                val link = trainer
-                val reps: Int? = when {
-                    link != null -> try {
-                        lift(link, base, spec, plan).takeIf { trainer != null }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Throwable) {
-                        if (trainer === link) trainerGone()
-                        null
-                    }
-                    // The link dropped during the countdown: not a simulated set.
-                    bluetooth && connectionState.value != TrainerConnection.Connected(SIMULATED) -> null
-                    else -> simulate(base, spec)
-                }
-                if (reps == null) {
-                    // The trainer went to sleep or out of reach mid-set: back to this set's Continue
-                    // screen, which offers Connect; the workout carries on here once it's back.
-                    cursor = p to turn
-                    rest(0, hold = true) { c -> upcoming(c, base) }
-                    val again = cursor ?: break
-                    p = again.first
-                    turn = again.second
-                    continue
-                }
-                val prev = done[p to lifterId]
-                val result = ((prev?.first ?: 0) + reps) to maxOf(prev?.second ?: 0f, live.value?.loadKg ?: base.loadKg)
-                done[p to lifterId] = result
-                if (lifterId.isNotEmpty()) record(groupId, lifterId, plan, result.first, result.second, nowMillis() - begun)
-                if (attempt) { live.value = null; return@launch }
-                if (p == plans.lastIndex && turn == turns(p) - 1) break
-                // Assign before waiting: Continue completes this exact deferred.
-                val go = CompletableDeferred<Unit>()
-                proceed = go
-                live.value = live.value?.copy(phase = LivePhase.SET_DONE, doneReps = reps)
-                go.await()
-                lastReps = reps
-                cursor = navigate?.invoke(p, turn, 1, false) ?: (p to turn + 1)
-                rest(spec.restSeconds, hold = !data.value.settings.autoplay) { c -> upcoming(c, base) }
-                val next = cursor ?: break
-                p = next.first
-                turn = next.second
-            }
-            cursor = null
-            navigate = null
-            live.value = live.value?.copy(phase = LivePhase.FINISHED)
-            if (!attempt) WebStats.event("workout/finished")
-        }
-    }
-
-    /** The set coming after the rest, moved by [moveSet] / [moveExercise]. */
-    private var cursor: Pair<Int, Int>? = null
-
-    /** The running workout's plans; [setUpcomingLoads] changes their loads mid-workout. */
-    private var runPlans: MutableList<SetPlan> = mutableListOf()
-
-    /** What was changed by hand for one set (exercise, turn): its load per cable and target reps. */
-    private data class SetOverride(val kg: Float? = null, val reps: Int? = null, val amrap: Boolean? = null)
-    private val overrides = mutableMapOf<Pair<Int, Int>, SetOverride>()
-
-    private fun specFor(p: Int, turn: Int, spec: SetSpec): SetSpec {
-        val o = overrides[p to turn] ?: return spec
+    private fun specFor(turnIndex: Int, spec: SetSpec): SetSpec {
+        val o = overrides[turnIndex] ?: return spec
         return spec.copy(
             reps = o.reps ?: spec.reps,
             kind = o.amrap?.let { if (it) SetKind.AMRAP else SetKind.REPS } ?: spec.kind
         )
     }
-    private var navigate: ((p: Int, turn: Int, delta: Int, byExercise: Boolean) -> Pair<Int, Int>)? = null
-    /** Sets × lifters of exercise p in the running workout. */
-    private var turnCount: ((p: Int) -> Int)? = null
+
+    private fun run(schedule: WorkoutSchedule, attempt: Boolean) {
+        job?.cancel()
+        WebRestClock.stop()
+        overrides.clear()
+        restAutoAdvancePaused = false
+        activeSchedule = schedule
+        val plans = schedule.plans.toMutableList()
+        runPlans = plans
+        val turns = schedule.turns
+        val lifters = data.value.lifters.associateBy { it.id }
+
+        fun baseFor(turnIdx: Int): LiveWorkout {
+            val turn = turns[turnIdx]
+            val plan = plans[turn.planIndex]
+            val lifter = lifters[turn.lifterId]
+            val spec = specFor(turnIdx, plan.sets[turn.setIndex])
+            val bw = plan.exercise.isBodyweight
+            val isTimed = plan.durationSeconds != null
+            val kg = if (bw) 0f else (
+                overrides[turnIdx]?.kg
+                    ?: plan.loads.firstOrNull { it.lifterId == turn.lifterId }?.setWeightsKg?.let { it.getOrNull(turn.setIndex) ?: it.lastOrNull() }
+                    ?: 0f
+                )
+            val nextTurn = turns.getOrNull(turnIdx + 1)
+            val nextName = nextTurn?.let { plans[it.planIndex].exercise.name }.orEmpty()
+            return LiveWorkout(
+                phase = LivePhase.COUNTDOWN,
+                exerciseName = plan.exercise.name,
+                targetReps = if (isTimed || spec.kind == SetKind.AMRAP) null else spec.reps,
+                loadKg = kg,
+                liveLoadKg = kg,
+                setNumber = turn.setIndex + 1,
+                totalSets = turn.totalSetsForExercise,
+                isLastExercise = turnIdx == turns.lastIndex,
+                lifterId = turn.lifterId.ifBlank { null },
+                lifterName = lifter?.name,
+                lifterColorArgb = lifter?.color,
+                nextName = nextName,
+                bodyweight = bw,
+                mode = if (bw) null else plan.mode,
+                amrap = !isTimed && spec.kind == SetKind.AMRAP,
+                eccentricPercent = plan.eccentricLoadPercent,
+                isTimed = isTimed,
+                timerRemainingSeconds = plan.durationSeconds,
+                timerTotalSeconds = plan.durationSeconds,
+                planId = turn.planId,
+                exerciseId = turn.exerciseId,
+                supersetLabel = turn.supersetLabel,
+                isTransitionRest = turn.isTransitionRest
+            )
+        }
+
+        job = scope.launch {
+            val groupId = randomId()
+            // Key history tracking by (planIndex, lifterId) so duplicate exercise slots log independently.
+            val started = mutableMapOf<Int, Long>()
+            val done = mutableMapOf<Pair<Int, String>, Triple<Int, Int, Float>>() // (planIndex, lifter) -> (setsDone, reps, topKg)
+            var tIdx = 0
+            var lastReps: Int? = null
+            fun upcoming(idx: Int, fallback: LiveWorkout): LiveWorkout =
+                if (idx in turns.indices) baseFor(idx).copy(lastReps = lastReps)
+                else fallback.copy(lastReps = lastReps)
+
+            if (!attempt) {
+                cursorTurn = 0
+                rest(0, hold = true, isTransition = false) { c -> upcoming(c, baseFor(0)) }
+                tIdx = cursorTurn ?: 0
+            }
+
+            while (tIdx in turns.indices) {
+                val turn = turns[tIdx]
+                val plan = plans[turn.planIndex]
+                val spec = specFor(tIdx, plan.sets[turn.setIndex])
+                val base = baseFor(tIdx)
+                val lifterId = base.lifterId.orEmpty()
+                val bw = plan.exercise.isBodyweight
+
+                val reps: Int? = if (bw) {
+                    val begun = started.getOrPut(turn.planIndex) { nowMillis() }
+                    val completed = runBodyweight(base, plan)
+                    val prev = done[turn.planIndex to lifterId]
+                    val nextSets = (prev?.first ?: 0) + 1
+                    val nextReps = (prev?.second ?: 0) + completed
+                    done[turn.planIndex to lifterId] = Triple(nextSets, nextReps, 0f)
+                    if (lifterId.isNotEmpty()) {
+                        record(groupId, lifterId, plan, nextSets, nextReps, 0f, nowMillis() - begun)
+                    }
+                    completed
+                } else {
+                    awaitTrainer(base)
+                    for (c in 3 downTo 1) { live.value = base.copy(countdown = c); delay(1000) }
+                    val begun = started.getOrPut(turn.planIndex) { nowMillis() }
+                    val link = trainer
+                    val cableReps: Int? = when {
+                        link != null -> try {
+                            lift(link, base, spec, plan).takeIf { trainer != null }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Throwable) {
+                            if (trainer === link) trainerGone()
+                            null
+                        }
+                        bluetooth && connectionState.value != TrainerConnection.Connected(SIMULATED) -> null
+                        else -> simulate(base, spec)
+                    }
+                    if (cableReps != null) {
+                        val prev = done[turn.planIndex to lifterId]
+                        val nextSets = (prev?.first ?: 0) + 1
+                        val nextReps = (prev?.second ?: 0) + cableReps
+                        val nextTop = maxOf(prev?.third ?: 0f, live.value?.loadKg ?: base.loadKg)
+                        done[turn.planIndex to lifterId] = Triple(nextSets, nextReps, nextTop)
+                        if (lifterId.isNotEmpty()) {
+                            record(groupId, lifterId, plan, nextSets, nextReps, nextTop, nowMillis() - begun)
+                        }
+                    }
+                    cableReps
+                }
+
+                if (reps == null) {
+                    cursorTurn = tIdx
+                    rest(0, hold = true, isTransition = false) { c -> upcoming(c, base) }
+                    tIdx = cursorTurn ?: break
+                    continue
+                }
+
+                if (attempt) { live.value = null; return@launch }
+                if (tIdx == turns.lastIndex) break
+
+                val go = CompletableDeferred<Unit>()
+                proceed = go
+                live.value = live.value?.copy(phase = LivePhase.SET_DONE, doneReps = reps)
+                go.await()
+                lastReps = reps
+                cursorTurn = schedule.nextTurn(tIdx, 1)
+                val restSec = turn.restAfterSeconds
+                val hold = !data.value.settings.autoplay
+                if (restSec > 0 || hold) {
+                    rest(restSec, hold = hold, isTransition = turn.isTransitionRest) { c -> upcoming(c, base) }
+                }
+                tIdx = cursorTurn ?: break
+            }
+
+            cursorTurn = null
+            activeSchedule = null
+            live.value = live.value?.copy(phase = LivePhase.FINISHED)
+            if (!attempt) WebStats.event("workout/finished")
+        }
+    }
 
     /**
-     * One set on the trainer, as the app runs it: reset, the mode's frame, then poll the cables
-     * every 100 ms while the trainer counts reps; the set ends at the target (not for AMRAP) or
-     * when finished early, and always ends with the reset command so the cables let go.
+     * Zero-BLE bodyweight set execution:
+     * - Timed sets run on wall-clock [WebRestClock] and finish automatically or on Finish early.
+     * - Rep-based sets wait cleanly for the user to tap Done with their completed reps.
      */
+    private suspend fun runBodyweight(base: LiveWorkout, plan: SetPlan): Int {
+        val duration = plan.durationSeconds
+        val done = CompletableDeferred<Int>().also { bwComplete = it }
+        val end = CompletableDeferred<Unit>().also { endSet = it }
+        if (duration != null) {
+            val totalSec = duration.coerceIn(5, 600)
+            val sid = ++restSessionCounter
+            val endsAt = nowMillis() + totalSec * 1000L
+            var remSec = totalSec
+            val unTick = WebRestClock.onTick { id, sec ->
+                if (id == sid) {
+                    remSec = sec
+                    live.value = base.copy(
+                        phase = LivePhase.LIFTING,
+                        bodyweight = true,
+                        isTimed = true,
+                        loadKg = 0f,
+                        liveLoadKg = 0f,
+                        timerRemainingSeconds = sec,
+                        timerTotalSeconds = totalSec
+                    )
+                }
+            }
+            val unExp = WebRestClock.onExpired { id, _ ->
+                if (id == sid) done.complete(0)
+            }
+            try {
+                live.value = base.copy(
+                    phase = LivePhase.LIFTING,
+                    bodyweight = true,
+                    isTimed = true,
+                    loadKg = 0f,
+                    liveLoadKg = 0f,
+                    timerRemainingSeconds = totalSec,
+                    timerTotalSeconds = totalSec
+                )
+                WebRestClock.start(sid, endsAt, beepLeadMs = 3_000)
+                while (!done.isCompleted && !end.isCompleted) {
+                    val left = ((endsAt - nowMillis() + 999) / 1000).toInt().coerceAtLeast(0)
+                    if (left != remSec) {
+                        remSec = left
+                        live.value = live.value?.copy(timerRemainingSeconds = left)
+                    }
+                    if (left == 0) break
+                    delay(150)
+                }
+            } finally {
+                unTick()
+                unExp()
+                WebRestClock.stop()
+                if (bwComplete === done) bwComplete = null
+                if (endSet === end) endSet = null
+            }
+            return 0
+        } else {
+            live.value = base.copy(
+                phase = LivePhase.LIFTING,
+                bodyweight = true,
+                isTimed = false,
+                loadKg = 0f,
+                liveLoadKg = 0f
+            )
+            return try {
+                done.await().coerceAtLeast(0)
+            } finally {
+                if (bwComplete === done) bwComplete = null
+                if (endSet === end) endSet = null
+            }
+        }
+    }
+
     private suspend fun lift(t: TrainerLink, base: LiveWorkout, spec: SetSpec, plan: SetPlan): Int {
         val amrap = spec.kind == SetKind.AMRAP
         var warmupTarget = data.value.settings.warmupReps.coerceIn(1, 3)
         TrainerProtocol.oldSchoolRamp = data.value.settings.oldSchoolRamp
         TrainerProtocol.oldSchoolEccentricPercent = data.value.settings.oldSchoolEccentricPercent
-        // Drop set (Old School only): the set runs without a rep target and the load drops after each failure.
         val dropKg = if (plan.mode == TrainingMode.OLD_SCHOOL && !amrap) DropSet.dropKg(data.value.settings.dropSetIndex, data.value.settings.unit()) else 0f
         val dropSet = dropKg > 0f
         var drops = 0
@@ -537,8 +632,6 @@ class WebTrainerGateway(private val library: ExerciseLibrary) : TrainerGateway {
         var lastAt = 0L
         var powerSum = 0f
         var powerCount = 0
-        // AMRAP: ends the set on failure (stuck) or handles down. Every set: stops after 5 s without
-        // movement, for safety. Armed only after the warm-up and a full rep range.
         val failure = FailureDetector(stopAtBottom = amrap || dropSet)
         var autoStop: Int? = null
         suspend fun begin() {
@@ -554,9 +647,7 @@ class WebTrainerGateway(private val library: ExerciseLibrary) : TrainerGateway {
             live.value = base.copy(phase = LivePhase.LIFTING, warmupTarget = warmupTarget, warmupDone = false)
             while (!end.isCompleted) {
                 val shown = live.value ?: break
-                // A weight change during warm-up restarts the set at the new weight, as in the app.
                 if (shown.loadKg != sentKg && warmup < warmupTarget) { sentKg = shown.loadKg; warmup = 0; working = 0; begin() }
-                // Reset ROM: the set starts over, so the warm-up reps set the range of motion again.
                 if (restart) {
                     restart = false; warmup = 0; working = 0; low = Float.MAX_VALUE; high = -Float.MAX_VALUE; failure.reset(); begin()
                     live.value = live.value?.copy(reps = 0, doneReps = 0, warmupReps = 0, warmupDone = false)
@@ -601,7 +692,6 @@ class WebTrainerGateway(private val library: ExerciseLibrary) : TrainerGateway {
                     autoStopSeconds = autoStop
                 )
                 if (dropSet) {
-                    // Drop set: the load goes down after a failed rep; the reps of the earlier loads add up.
                     live.value = live.value?.copy(reps = carried + working, doneReps = carried + working)
                     if (failure.shouldStop) {
                         val next = DropSet.next(sentKg, dropKg, drops)
@@ -624,7 +714,6 @@ class WebTrainerGateway(private val library: ExerciseLibrary) : TrainerGateway {
         return carried + working
     }
 
-    /** Reps at a steady tempo; the handles go up and down with them. */
     private suspend fun simulate(base: LiveWorkout, spec: SetSpec): Int {
         val target = if (spec.kind == SetKind.AMRAP) 12 else spec.reps
         val end = CompletableDeferred<Unit>().also { endSet = it }
@@ -646,27 +735,67 @@ class WebTrainerGateway(private val library: ExerciseLibrary) : TrainerGateway {
     }
 
     /**
-     * Rest before the set at [cursor]; the screen shows that set, also after moving it. The time
-     * runs on the clock, not on ticks, so it keeps going while the browser is in the background
-     * (iOS pauses the page). With [hold] the Continue screen waits after the rest.
+     * Rest before the turn at [cursorTurn], backed by [WebRestClock] (same-origin Web Worker +
+     * visibilitychange resync) with monotonic [LiveWorkout.restSessionId] so background beeps and
+     * notifications stay anchored to wall-clock time.
      */
-    private suspend fun rest(seconds: Int, hold: Boolean, upcoming: (Pair<Int, Int>) -> LiveWorkout) {
+    private suspend fun rest(
+        seconds: Int,
+        hold: Boolean,
+        isTransition: Boolean,
+        upcoming: (Int) -> LiveWorkout
+    ) {
         val s = CompletableDeferred<Unit>().also { skip = it }
+        val sid = ++restSessionCounter
         val endsAt = nowMillis() + seconds.coerceAtLeast(0) * 1000L
-        while (!s.isCompleted) {
-            val c = cursor ?: return
-            val left = ((endsAt - nowMillis() + 999) / 1000).toInt().coerceAtLeast(0)
-            if (left == 0 && !hold) return
-            live.value = upcoming(c).copy(phase = LivePhase.RESTING, restSeconds = left)
-            // Short steps so a moved set or a change shows at once.
-            delay(100)
+        var expired = seconds <= 0
+        val unTick = WebRestClock.onTick { id, sec ->
+            if (id == sid) {
+                val c = cursorTurn ?: return@onTick
+                live.value = upcoming(c).copy(
+                    phase = LivePhase.RESTING,
+                    restSeconds = sec,
+                    restSessionId = sid,
+                    isTransitionRest = isTransition && sec > 0
+                )
+            }
+        }
+        val unExp = WebRestClock.onExpired { id, _ ->
+            if (id == sid) {
+                expired = true
+                if (!hold && !restAutoAdvancePaused) s.complete(Unit)
+            }
+        }
+        try {
+            if (seconds > 0) {
+                WebRestClock.start(sid, endsAt, beepLeadMs = 3_000)
+            }
+            while (!s.isCompleted) {
+                val c = cursorTurn ?: return
+                val left = ((endsAt - nowMillis() + 999) / 1000).toInt().coerceAtLeast(0)
+                if (left == 0) expired = true
+                if (expired && !hold && !restAutoAdvancePaused) return
+                live.value = upcoming(c).copy(
+                    phase = LivePhase.RESTING,
+                    restSeconds = left,
+                    restSessionId = sid,
+                    isTransitionRest = isTransition && left > 0
+                )
+                delay(150)
+            }
+        } finally {
+            unTick()
+            unExp()
+            if (seconds > 0) WebRestClock.stop()
+            if (skip === s) skip = null
         }
     }
 
     private fun move(delta: Int, byExercise: Boolean) {
-        val c = cursor ?: return
+        val schedule = activeSchedule ?: return
+        val c = cursorTurn ?: return
         if (live.value?.phase != LivePhase.RESTING) return
-        cursor = navigate?.invoke(c.first, c.second, delta, byExercise) ?: return
+        cursorTurn = if (byExercise) schedule.moveBlock(c, delta) else schedule.nextTurn(c, delta)
     }
 
     override fun moveSet(delta: Int) = move(delta, byExercise = false)
@@ -680,23 +809,62 @@ class WebTrainerGateway(private val library: ExerciseLibrary) : TrainerGateway {
         )
     }
 
-    /** Saves the exercise so far for this lifter, replacing its entry from an earlier set of this workout. */
-    private fun record(groupId: String, lifterId: String, plan: SetPlan, reps: Int, topKg: Float, durationMs: Long) {
-        val same = { h: SavedHistory -> h.groupId == groupId && h.lifterId == lifterId && h.exerciseId == plan.exercise.id }
+    /** Saves the slot so far for this lifter; duplicate slots in one workout get distinct history entries. */
+    private fun record(
+        groupId: String,
+        lifterId: String,
+        plan: SetPlan,
+        setsDone: Int,
+        reps: Int,
+        topKg: Float,
+        durationMs: Long
+    ) {
+        val bw = plan.exercise.isBodyweight
+        val recordId = "${groupId}_${lifterId}_${plan.planId}"
+        val same = { h: SavedHistory -> h.id == recordId }
         val existing = data.value.history.firstOrNull(same)
-        val best = data.value.history.filter { it.lifterId == lifterId && it.exerciseId == plan.exercise.id && !same(it) }.mapNotNull { it.topKg }.maxOrNull()
-        if (best != null && topKg > best && topKg > (existing?.topKg ?: 0f)) records.tryEmit("${plan.exercise.name} · ${topKg} kg")
+        if (!bw && plan.mode != TrainingMode.ECHO && topKg > 0f) {
+            val best = data.value.history
+                .filter { it.lifterId == lifterId && it.exerciseId == plan.exercise.id && !same(it) }
+                .mapNotNull { it.topKg }
+                .maxOrNull()
+            if (best != null && topKg > best && topKg > (existing?.topKg ?: 0f)) {
+                records.tryEmit("${plan.exercise.name} · ${topKg} kg")
+            }
+        }
         update {
-            it.copy(history = it.history.filterNot(same) + SavedHistory(
-                existing?.id ?: randomId(), lifterId, plan.exercise.id, plan.exercise.name, existing?.timestamp ?: nowMillis(), plan.mode.label,
-                plan.sets.size, reps, topKg.takeIf { kg -> kg > 0f }, durationMs, groupId
-            ))
+            it.copy(
+                history = it.history.filterNot(same) + SavedHistory(
+                    id = recordId,
+                    lifterId = lifterId,
+                    exerciseId = plan.exercise.id,
+                    exerciseName = plan.exercise.name,
+                    timestamp = existing?.timestamp ?: nowMillis(),
+                    mode = if (bw) "Bodyweight" else plan.mode.label,
+                    sets = setsDone.coerceAtLeast(1),
+                    reps = reps,
+                    topKg = if (bw || plan.mode == TrainingMode.ECHO) null else topKg.takeIf { kg -> kg > 0f },
+                    durationMs = durationMs,
+                    groupId = groupId
+                )
+            )
         }
     }
 
     override fun skipRest() { skip?.complete(Unit) }
+
+    override fun completeBodyweightSet(completedReps: Int) {
+        bwComplete?.complete(completedReps.coerceAtLeast(0))
+        endSet?.complete(Unit)
+    }
+
+    override fun pauseRestAutoAdvance(paused: Boolean) {
+        restAutoAdvancePaused = paused
+    }
+
     override fun adjustLiveWeight(perCableKg: Float) {
-        val c = cursor
+        if (live.value?.bodyweight == true) return
+        val c = cursorTurn
         if (live.value?.phase == LivePhase.RESTING && c != null) {
             overrides[c] = (overrides[c] ?: SetOverride()).copy(kg = perCableKg)
             live.value = live.value?.copy(loadKg = perCableKg)
@@ -704,44 +872,95 @@ class WebTrainerGateway(private val library: ExerciseLibrary) : TrainerGateway {
         }
         live.value = live.value?.copy(loadKg = perCableKg, liveLoadKg = perCableKg)
     }
+
     override fun adjustNextReps(reps: Int) {
-        val c = cursor ?: return
-        if (live.value?.phase != LivePhase.RESTING) return
-        // The coming set and every later set of this exercise.
-        for (t in c.second until (turnCount?.invoke(c.first) ?: (c.second + 1))) {
-            overrides[c.first to t] = (overrides[c.first to t] ?: SetOverride()).copy(reps = reps.coerceIn(1, 50))
+        val schedule = activeSchedule ?: return
+        val c = cursorTurn ?: return
+        if (live.value?.phase != LivePhase.RESTING || c !in schedule.turns.indices) return
+        val targetPlanIndex = schedule.turns[c].planIndex
+        val clamped = reps.coerceIn(1, 50)
+        for (t in c until schedule.turns.size) {
+            if (schedule.turns[t].planIndex == targetPlanIndex) {
+                overrides[t] = (overrides[t] ?: SetOverride()).copy(reps = clamped)
+            }
         }
-        live.value = live.value?.copy(targetReps = reps.coerceIn(1, 50))
+        live.value = live.value?.copy(targetReps = clamped)
     }
+
     override fun adjustEchoLevel(level: EchoLevelChoice) {
-        val c = cursor ?: return
-        if (live.value?.phase != LivePhase.RESTING || c.first !in runPlans.indices) return
-        runPlans[c.first] = runPlans[c.first].copy(echoLevel = level)
+        val schedule = activeSchedule ?: return
+        val c = cursorTurn ?: return
+        if (live.value?.phase != LivePhase.RESTING || c !in schedule.turns.indices) return
+        val pIdx = schedule.turns[c].planIndex
+        if (pIdx in runPlans.indices) runPlans[pIdx] = runPlans[pIdx].copy(echoLevel = level)
     }
+
     override fun adjustNextMode(mode: TrainingMode, eccentricPercent: Int) {
-        val c = cursor ?: return
-        if (live.value?.phase != LivePhase.RESTING || c.first !in runPlans.indices) return
-        runPlans[c.first] = runPlans[c.first].copy(mode = mode, eccentricLoadPercent = eccentricPercent.coerceIn(0, 150))
+        val schedule = activeSchedule ?: return
+        val c = cursorTurn ?: return
+        if (live.value?.phase != LivePhase.RESTING || c !in schedule.turns.indices) return
+        val pIdx = schedule.turns[c].planIndex
+        if (pIdx in runPlans.indices && !runPlans[pIdx].exercise.isBodyweight) {
+            runPlans[pIdx] = runPlans[pIdx].copy(mode = mode, eccentricLoadPercent = eccentricPercent.coerceIn(0, 150))
+        }
     }
+
     override fun setNextAmrap(amrap: Boolean) {
-        val c = cursor ?: return
+        val c = cursorTurn ?: return
         if (live.value?.phase != LivePhase.RESTING) return
         overrides[c] = (overrides[c] ?: SetOverride()).copy(amrap = amrap)
     }
-    override fun setUpcomingLoads(exerciseId: String, loadsByLifter: Map<String, List<Float>>) {
+
+    override fun setUpcomingLoads(planId: String, loadsByLifter: Map<String, List<Float>>) {
         val plans = runPlans
-        plans.indices.filter { plans[it].exercise.id == exerciseId }.forEach { i ->
+        val schedule = activeSchedule
+        val matched = plans.indices.filter { plans[it].planId == planId }
+            .ifEmpty { plans.indices.filter { plans[it].exercise.id == planId } }
+        matched.forEach { i ->
             val plan = plans[i]
+            if (plan.exercise.isBodyweight) return@forEach
             plans[i] = plan.copy(loads = plan.loads.map { l -> loadsByLifter[l.lifterId]?.let { l.copy(setWeightsKg = it) } ?: l })
-            // A new % replaces loads set by hand for this exercise.
-            overrides.keys.filter { it.first == i }.forEach { k -> overrides[k] = overrides.getValue(k).copy(kg = null) }
+            if (schedule != null) {
+                schedule.turns.forEach { turn ->
+                    if (turn.planIndex == i && turn.lifterId in loadsByLifter) {
+                        overrides[turn.turnIndex]?.let { o -> overrides[turn.turnIndex] = o.copy(kg = null) }
+                    }
+                }
+            }
         }
     }
+
     override fun proceedFromSummary() { proceed?.complete(Unit) }
-    override fun stopWorkout() { job?.cancel(); cursor = null; live.value = null }
+
+    override fun stopWorkout() {
+        job?.cancel()
+        WebRestClock.stop()
+        bwComplete?.cancel()
+        endSet?.complete(Unit)
+        skip?.complete(Unit)
+        proceed?.complete(Unit)
+        cursorTurn = null
+        activeSchedule = null
+        restAutoAdvancePaused = false
+        live.value = null
+    }
+
     override fun advanceToNextExercise() { skip?.complete(Unit) }
-    override fun resetForNewWorkout() { job?.cancel(); cursor = null; live.value = null }
-    override fun finishSetEarly() { endSet?.complete(Unit) }
+
+    override fun resetForNewWorkout() {
+        stopWorkout()
+    }
+
+    override fun finishSetEarly() {
+        val current = live.value
+        if (current?.bodyweight == true && !current.isTimed) {
+            bwComplete?.complete(current.targetReps ?: 0)
+        } else {
+            bwComplete?.complete(0)
+        }
+        endSet?.complete(Unit)
+    }
+
     override fun restartSet() { restart = true }
     private var restart = false
 
@@ -755,7 +974,6 @@ class WebTrainerGateway(private val library: ExerciseLibrary) : TrainerGateway {
 
     private companion object {
         const val STORAGE_KEY = "web_gateway"
-        /** The app's default warm-up before the working reps count. */
         const val SIMULATED = "Simulated trainer"
         const val REP_MS = 2200L
         val json = Json { ignoreUnknownKeys = true }

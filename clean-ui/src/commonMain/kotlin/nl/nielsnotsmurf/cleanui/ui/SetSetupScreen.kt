@@ -121,7 +121,7 @@ fun SetSetupScreen(
                 Column(Modifier.weight(1f)) {
                     Text(setup.exercise.name, style = MaterialTheme.typography.headlineMedium, maxLines = 2)
                     Text(
-                        if (bodyweight) "Bodyweight · timed sets, no cable load" else ExerciseSearch.equipmentLabels(setup.exercise.equipment),
+                        if (bodyweight) "Bodyweight · no cable load" else ExerciseSearch.equipmentLabels(setup.exercise.equipment),
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
@@ -242,9 +242,29 @@ fun SetSetupScreen(
                 )
             }
 
+            if (bodyweight) {
+                Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SectionLabel("Tracking mode")
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        PresetBox("Count reps", selected = setup.durationSeconds == null, Modifier.weight(1f)) {
+                            onUpdate { it.copy(durationSeconds = null) }
+                        }
+                        PresetBox("Timed", selected = setup.durationSeconds != null, Modifier.weight(1f)) {
+                            onUpdate { it.copy(durationSeconds = it.durationSeconds ?: 30) }
+                        }
+                    }
+                    Text(
+                        if (setup.durationSeconds == null) "Track reps per set and tap Done when finished — no cable resistance."
+                        else "Runs a countdown timer for each set — no cable resistance.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = CleanColors.Muted
+                    )
+                }
+            }
+
             SetsSection(setup = setup, isEcho = isEcho || bodyweight, onUpdate = onUpdate)
 
-            Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (!bodyweight) Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -257,15 +277,9 @@ fun SetSetupScreen(
                 ) {
                     Text(
                         buildString {
-                            append(
-                                when {
-                                    bodyweight -> "No cables"
-                                    setup.cableConfig == "SINGLE" -> "One cable"
-                                    else -> "Both cables"
-                                }
-                            )
+                            append(if (setup.cableConfig == "SINGLE") "One cable" else "Both cables")
                             setup.durationSeconds?.let { append(" · Timed ${it}s") }
-                            if (!isEcho && !bodyweight) {
+                            if (!isEcho) {
                                 append(" · Progression ")
                                 append(if (setup.progressionKg == 0f) "off" else "${formatDecimal(setup.progressionKg.toDouble(), 1, signed = true)} kg/rep")
                             }
@@ -275,7 +289,7 @@ fun SetSetupScreen(
                     )
                     Text(if (showMore) "Done" else "More options", style = MaterialTheme.typography.labelMedium, color = CleanColors.Muted)
                 }
-                if (showMore && !bodyweight) {
+                if (showMore) {
                     SectionLabel("Cables")
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         PresetBox("Both cables", selected = setup.cableConfig != "SINGLE", Modifier.weight(1f)) {
@@ -285,10 +299,8 @@ fun SetSetupScreen(
                             onUpdate { it.copy(cableConfig = "SINGLE") }
                         }
                     }
-                }
-                if (showMore) {
-                    if (!bodyweight) SectionLabel("Set type")
-                    if (!bodyweight) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SectionLabel("Set type")
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         PresetBox("Count reps", selected = setup.durationSeconds == null, Modifier.weight(1f)) {
                             onUpdate { it.copy(durationSeconds = null) }
                         }
@@ -296,7 +308,7 @@ fun SetSetupScreen(
                             onUpdate { it.copy(durationSeconds = it.durationSeconds ?: 30) }
                         }
                     }
-                    if (!isEcho && !bodyweight) {
+                    if (!isEcho) {
                         Stepper(
                             "Weight change per rep", "${formatDecimal(setup.progressionKg.toDouble(), 1, signed = true)} kg",
                             onMinus = { onUpdate { it.copy(progressionKg = (it.progressionKg - 0.5f).coerceAtLeast(-3f)) } },
@@ -337,7 +349,7 @@ fun SetSetupScreen(
                 enabled = state.activeLifters.isNotEmpty(),
                 loading = setup.isStarting
             )
-            TrainerSearchHint(state.connection, waiting = setup.isStarting)
+            if (!bodyweight) TrainerSearchHint(state.connection, waiting = setup.isStarting)
         }
     }
 }
@@ -517,7 +529,10 @@ private fun SetsSection(setup: SetupState, isEcho: Boolean, onUpdate: ((SetupSta
                 if (i < setup.sets.lastIndex) Box(Modifier.fillMaxWidth().height(1.dp).background(CleanColors.Line))
             }
         }
-        Text("Tap a set to change its reps, % or rest.", style = MaterialTheme.typography.bodySmall)
+        Text(
+            if (isEcho) "Tap a set to change its reps or rest." else "Tap a set to change its reps, % or rest.",
+            style = MaterialTheme.typography.bodySmall
+        )
     }
 }
 

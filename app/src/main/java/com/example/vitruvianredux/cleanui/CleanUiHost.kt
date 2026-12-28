@@ -26,8 +26,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewModelScope
 import com.example.vitruvianredux.data.preferences.PreferencesManager
+import androidx.compose.foundation.border
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.navigation.NavController
 import com.example.vitruvianredux.presentation.screen.ActiveWorkoutScreen
 import com.example.vitruvianredux.presentation.screen.AnalyticsScreen
@@ -79,9 +83,13 @@ fun CleanUiHost(viewModel: MainViewModel) {
         }
     }
     val permissionState = rememberMultiplePermissionsState(permissions)
+    var skipBluetooth by rememberSaveable { mutableStateOf(false) }
 
-    if (!permissionState.allPermissionsGranted) {
-        BluetoothPermissionPrompt(onAllow = { permissionState.launchMultiplePermissionRequest() })
+    if (!permissionState.allPermissionsGranted && !skipBluetooth) {
+        BluetoothPermissionPrompt(
+            onAllow = { permissionState.launchMultiplePermissionRequest() },
+            onContinueOffline = { skipBluetooth = true }
+        )
         return
     }
 
@@ -148,7 +156,10 @@ private fun createBridge(context: Context, viewModel: MainViewModel): CleanUiBri
 }
 
 @Composable
-private fun BluetoothPermissionPrompt(onAllow: () -> Unit) {
+private fun BluetoothPermissionPrompt(
+    onAllow: () -> Unit,
+    onContinueOffline: () -> Unit
+) {
     Column(
         modifier = Modifier.fillMaxSize().background(Color.White).padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically)
@@ -169,6 +180,17 @@ private fun BluetoothPermissionPrompt(onAllow: () -> Unit) {
             contentAlignment = Alignment.Center
         ) {
             Text("Allow Bluetooth", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 52.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .border(1.5.dp, Color(0xFFE5E7EB), RoundedCornerShape(16.dp))
+                .clickable(onClick = onContinueOffline),
+            contentAlignment = Alignment.Center
+        ) {
+            Text("Continue without trainer", color = Color(0xFF0F1217), fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
         }
     }
 }

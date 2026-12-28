@@ -121,9 +121,10 @@ private fun RoutineRow(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(routine.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                val count = routine.exerciseIds.size
+                val count = routine.resolvedItems().size
+                val ssPart = if (routine.supersets.isNotEmpty()) " · ${routine.supersets.size} superset${if (routine.supersets.size == 1) "" else "s"}" else ""
                 Text(
-                    "$count exercise${if (count == 1) "" else "s"} · ${routine.sets}×${routine.reps} · ${routine.mode.label} · ${routine.percent}% of 1RM",
+                    "$count exercise${if (count == 1) "" else "s"}$ssPart · ${routine.sets}×${routine.reps} · ${routine.mode.label} · ${routine.percent}% of 1RM",
                     style = MaterialTheme.typography.bodySmall,
                     color = CleanColors.Muted
                 )

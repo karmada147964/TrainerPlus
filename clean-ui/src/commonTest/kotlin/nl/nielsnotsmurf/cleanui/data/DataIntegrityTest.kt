@@ -3,6 +3,7 @@ package nl.nielsnotsmurf.cleanui.data
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
+import nl.nielsnotsmurf.cleanui.logic.CustomExercise
 import nl.nielsnotsmurf.cleanui.logic.Routine
 import nl.nielsnotsmurf.cleanui.logic.Progression
 import nl.nielsnotsmurf.cleanui.model.OneRepMax
@@ -96,5 +97,32 @@ class DataIntegrityTest {
         assertEquals(5, here.defaultSets.first())
         assertEquals(1, here.routines.first().size)
         assertEquals(80f, here.storedOneRepMaxes.first()["niels"]?.get(bench)?.kg)
+    }
+
+    @Test
+    fun exportImportMergesCustomExercisesWithoutDroppingLocalOnes() = runTest {
+        val fileStore = store()
+        fileStore.saveCustomExercises(
+            listOf(
+                CustomExercise("c1", "Weighted Push-ups", true, "Chest", updatedAt = 200L),
+                CustomExercise("c2", "Cable Face Pull Custom", false, "Shoulders", equipment = listOf("Rope"), updatedAt = 150L)
+            )
+        )
+        val here = store()
+        here.saveCustomExercises(
+            listOf(
+                CustomExercise("c1", "Old Push-ups", true, "Chest", updatedAt = 100L),
+                CustomExercise("c3", "Pull-ups", true, "Back", updatedAt = 120L)
+            )
+        )
+
+        val encoded = PersonalData.encode(fileStore.snapshot(), "android", null, 1L)
+        here.restore(PersonalData.decode(encoded)!!.clean)
+
+        val merged = here.customExercises.first().associateBy { it.id }
+        assertEquals(3, merged.size)
+        assertEquals("Weighted Push-ups", merged["c1"]?.name)
+        assertEquals("Cable Face Pull Custom", merged["c2"]?.name)
+        assertEquals("Pull-ups", merged["c3"]?.name)
     }
 }

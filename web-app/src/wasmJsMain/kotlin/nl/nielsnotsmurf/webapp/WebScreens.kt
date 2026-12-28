@@ -1,8 +1,6 @@
 package nl.nielsnotsmurf.webapp
 
-import nl.nielsnotsmurf.cleanui.ui.APP_STORE_URL
 import nl.nielsnotsmurf.cleanui.ui.DONATE_URL
-import nl.nielsnotsmurf.cleanui.ui.GOOGLE_PLAY_URL
 import nl.nielsnotsmurf.cleanui.ui.SPONSOR_URL
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -44,6 +42,10 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import nl.nielsnotsmurf.cleanui.platform.formatDate
 import nl.nielsnotsmurf.cleanui.platform.nowMillis
+import nl.nielsnotsmurf.cleanui.sound.isWebKeepAliveEnabled
+import nl.nielsnotsmurf.cleanui.sound.requestWebNotificationPermission
+import nl.nielsnotsmurf.cleanui.sound.setWebKeepAliveEnabled
+import nl.nielsnotsmurf.cleanui.sound.webNotificationPermission
 import nl.nielsnotsmurf.cleanui.theme.CleanColors
 import nl.nielsnotsmurf.cleanui.ui.components.PrimaryButton
 import nl.nielsnotsmurf.cleanui.ui.components.SectionLabel
@@ -78,7 +80,6 @@ fun WebIntro(onDone: () -> Unit) {
                 style = MaterialTheme.typography.bodySmall,
                 color = CleanColors.Muted
             )
-            StoreLinks()
             InstallGuide()
             SectionLabel("Your data", Modifier.padding(top = 8.dp))
             Text(
@@ -90,16 +91,6 @@ fun WebIntro(onDone: () -> Unit) {
             PrimaryButton("Start", onClick = { LocalStorage[INTRO_SEEN] = nowMillis().toString(); onDone() })
         }
     }
-}
-
-/** The store app for this device, for people who are new here (they have no data to move). */
-@Composable
-private fun StoreLinks() {
-    val platform = remember { webPlatform() }
-    SectionLabel("Cable is in the app stores", Modifier.padding(top = 8.dp))
-    Text("The free app is the easiest way to train: it connects to your trainer by itself and updates on its own.", style = MaterialTheme.typography.bodyMedium)
-    if (platform != WebPlatform.ANDROID) PrimaryButton("Get it on the App Store", accent = true, onClick = { openUrl(APP_STORE_URL) })
-    if (platform != WebPlatform.IOS) PrimaryButton("Get it on Google Play", accent = true, onClick = { openUrl(GOOGLE_PLAY_URL) })
 }
 
 /** Steps for this device only, plus where the trainer and heart rate connect. */
@@ -191,10 +182,59 @@ private fun Steps(vararg steps: String) {
     }
 }
 
-/** Web-only extras under Settings, Your data: the anonymous usage counts switch and the install guide again. */
+/** Web-only extras under Settings, Your data: background rest alerts, anonymous usage counts and install guide. */
 @Composable
 fun WebDataExtras() {
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        SectionLabel("Background rest alerts", Modifier.padding(top = 8.dp))
+        var keepAlive by remember { mutableStateOf(isWebKeepAliveEnabled()) }
+        Row(
+            Modifier.fillMaxWidth().clickable(role = Role.Switch) {
+                keepAlive = !keepAlive
+                setWebKeepAliveEnabled(keepAlive)
+            },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("Background audio keep-alive", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "Keeps a quiet audio session running during rest so Chrome keeps the countdown and beeps active when you switch apps. " +
+                        "Turn off if it pauses Spotify or other audio.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = CleanColors.Muted
+                )
+            }
+            Switch(
+                checked = keepAlive,
+                onCheckedChange = null,
+                colors = SwitchDefaults.colors(checkedTrackColor = CleanColors.Accent, checkedThumbColor = Color.White)
+            )
+        }
+
+        var notifPerm by remember { mutableStateOf(webNotificationPermission()) }
+        when (notifPerm) {
+            "granted" -> Text(
+                "Rest notifications enabled — Chrome will alert you when rest finishes in the background.",
+                style = MaterialTheme.typography.bodySmall,
+                color = CleanColors.Muted
+            )
+            "denied" -> Text(
+                "Rest notifications are blocked in your browser site settings.",
+                style = MaterialTheme.typography.bodySmall,
+                color = CleanColors.Muted
+            )
+            "default" -> PrimaryButton("Enable rest notifications", onClick = {
+                requestWebNotificationPermission { result -> notifPerm = result }
+            })
+        }
+        Text(
+            "Note: under strict Android battery saver, screen-off Doze, or on iOS Safari, browsers may still suspend background tabs. " +
+                "For guaranteed background timers, use the installed Android app.",
+            style = MaterialTheme.typography.bodySmall,
+            color = CleanColors.Muted
+        )
+
         SectionLabel("Usage counts", Modifier.padding(top = 8.dp))
         var counting by remember { mutableStateOf(WebStats.enabled) }
         Row(
@@ -221,9 +261,10 @@ fun WebDataExtras() {
 /** The sponsor goal for real iPhone and Play Store apps, in the intro. Settings has "Support Cable" (shared with the app). */
 @Composable
 fun AppStoreGoal() {
-    SectionLabel("Support Cable", Modifier.padding(top = 8.dp))
+    SectionLabel("Toward iPhone and Play Store apps", Modifier.padding(top = 8.dp))
     Text(
-        "Cable is free, versus €35 a month for the official app. Donations pay for Apple's developer account (\$99 a year) and new features.",
+        "Cable is free, versus €35 a month for the official app. Once donations cover about €200 (Apple's developer account at \$99 a year " +
+            "for two years, and Google Play's one-time \$25), Cable moves to TestFlight on iPhone and iPad and to the Play Store.",
         style = MaterialTheme.typography.bodyMedium
     )
     PrimaryButton("Donate on GoFundMe", accent = true, onClick = { openUrl(DONATE_URL) })

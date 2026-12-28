@@ -51,10 +51,10 @@ object CleanSounds {
      * as one sound on the platform's clock, so all of it plays when the app is in the background or
      * the screen is off (the screen can't tick then). A shorter rest only gets the final beep.
      */
-    fun scheduleRestOver(delayMs: Long) {
+    fun scheduleRestOver(delayMs: Long, sessionId: Long = 0L, nextExerciseName: String = "") {
         if (!workoutEnabled) return
         val (sfx, startIn) = restBeepPlan(delayMs)
-        schedulePcm(sfx, startIn) { val (seq, volume) = notes(sfx); render(seq, volume) }
+        schedulePcm(sfx, startIn, sessionId, nextExerciseName) { val (seq, volume) = notes(sfx); render(seq, volume) }
     }
 
     private const val REST_TICKS = 3

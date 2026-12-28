@@ -1,5 +1,8 @@
 package nl.nielsnotsmurf.cleanui.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -32,17 +36,22 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import nl.nielsnotsmurf.cleanui.logic.CustomExercise
+import nl.nielsnotsmurf.cleanui.logic.ExerciseSearch
+import nl.nielsnotsmurf.cleanui.logic.Routine
 import nl.nielsnotsmurf.cleanui.model.ExerciseCard
 import nl.nielsnotsmurf.cleanui.theme.CleanColors
 import nl.nielsnotsmurf.cleanui.ui.components.CleanFilterChip
 import nl.nielsnotsmurf.cleanui.ui.components.ExerciseRow
-import nl.nielsnotsmurf.cleanui.logic.ExerciseSearch
 import nl.nielsnotsmurf.cleanui.ui.tour.TourTargets
 import nl.nielsnotsmurf.cleanui.ui.tour.tourTarget
 
 private const val ALL = "All"
 private const val FAVOURITES = "Favourites"
+private const val CUSTOM = "Custom"
 
 @Composable
 fun ExercisesScreen(
@@ -53,11 +62,27 @@ fun ExercisesScreen(
     onRowShown: (ExerciseCard) -> Unit,
     onToggleFavorite: (ExerciseCard) -> Unit,
     /** Only show exercises for this body region (from the Muscle groups screen). */
-    region: String? = null
+    region: String? = null,
+    onAddCustom: ((
+        name: String,
+        isBodyweight: Boolean,
+        region: String,
+        muscleGroup: String,
+        equipment: List<String>,
+        cableConfig: String,
+        onCreated: ((ExerciseCard) -> Unit)?
+    ) -> String?)? = null,
+    onUpdateCustom: ((CustomExercise) -> String?)? = null,
+    onDeleteCustom: ((String) -> Unit)? = null,
+    routinesUsing: ((String) -> List<Routine>)? = null,
+    /** When true (e.g. picking an exercise to add to a routine), newly created custom exercises open/add immediately. */
+    selectOnCreate: Boolean = false
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     var group by rememberSaveable { mutableStateOf(ALL) }
     var equipment by rememberSaveable { mutableStateOf(ALL) }
+    var creatingCustom by remember { mutableStateOf(false) }
+    var editingCustom by remember { mutableStateOf<CustomExercise?>(null) }
 
     val pool = remember(state.exercises, region) {
         if (region == null) state.exercises else state.exercises.filter { it.region == region }
@@ -69,7 +94,11 @@ fun ExercisesScreen(
             .filterKeys { it.isNotBlank() && it !in regions }
             .entries.sortedByDescending { it.value }
             .map { it.key }
-        listOf(ALL, FAVOURITES) + regions + muscles
+        val base = if (pool.any { it.isCustom }) listOf(ALL, FAVOURITES, CUSTOM) else listOf(ALL, FAVOURITES)
+        base + regions + muscles
+    }
+    LaunchedEffect(groups) {
+        if (group !in groups) group = ALL
     }
     // Equipment names can be lists ("Bar, Handles"); each part is its own filter.
     val equipmentOptions = remember(pool) {
@@ -82,28 +111,87 @@ fun ExercisesScreen(
         val q = query.trim().lowercase()
         pool
             .asSequence()
-            .filter { group == ALL || (group == FAVOURITES && it.isFavorite) || it.region == group || group in it.muscles }
+            .filter {
+                group == ALL ||
+                    (group == FAVOURITES && it.isFavorite) ||
+                    (group == CUSTOM && it.isCustom) ||
+                    it.region == group ||
+                    group in it.muscles
+            }
             .filter { equipment == ALL || equipment in equipmentParts(it.equipment) }
             .filter { q.isEmpty() || ExerciseSearch.matches(it, q) }
-            // Things you've done (or have a 1RM for) first, then favourites, then popularity.
+            // Things you've done (or have a 1RM for) first, then favourites, then custom, then popularity.
             .sortedWith(
                 compareByDescending<ExerciseCard> { ex -> active.count { state.oneRepMax(it, ex.id)?.isEstimate == false } }
                     .thenByDescending { it.isFavorite }
                     .thenByDescending { it.lastPerformedAt ?: 0L }
+                    .thenByDescending { it.isCustom }
                     .thenByDescending { it.popularity }
             )
             .toList()
     }
 
+    if (creatingCustom && onAddCustom != null) {
+        CustomExerciseDialog(
+            initial = null,
+            affectedRoutines = emptyList(),
+            onDismiss = { creatingCustom = false },
+            onSave = { name, isBodyweight, reg, muscle, eq, cable ->
+                onAddCustom(
+                    name, isBodyweight, reg, muscle, eq, cable,
+                    if (selectOnCreate) ({ created -> onOpenExercise(created) }) else null
+                )
+            }
+        )
+    }
+
+    editingCustom?.let { custom ->
+        if (onUpdateCustom != null) {
+            CustomExerciseDialog(
+                initial = custom,
+                affectedRoutines = routinesUsing?.invoke(custom.id).orEmpty(),
+                onDismiss = { editingCustom = null },
+                onSave = { name, isBodyweight, reg, muscle, eq, cable ->
+                    onUpdateCustom(
+                        custom.copy(
+                            name = name,
+                            isBodyweight = isBodyweight,
+                            region = reg,
+                            muscleGroup = muscle,
+                            equipment = eq,
+                            cableConfig = cable
+                        )
+                    )
+                },
+                onDelete = onDeleteCustom?.let { del -> { del(custom.id); editingCustom = null } }
+            )
+        }
+    }
+
     Column(Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(start = if (onBack != null) 4.dp else 20.dp, end = 20.dp, top = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             if (onBack != null) {
                 IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
             }
-            Text(region ?: "Exercises", style = MaterialTheme.typography.headlineLarge)
+            Text(region ?: "Exercises", style = MaterialTheme.typography.headlineLarge, modifier = Modifier.weight(1f))
+            if (onAddCustom != null) {
+                val shape = RoundedCornerShape(50)
+                Text(
+                    "+ Custom",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = CleanColors.AccentInk,
+                    modifier = Modifier
+                        .clip(shape)
+                        .background(CleanColors.AccentSoft)
+                        .border(1.dp, CleanColors.Accent, shape)
+                        .clickable(role = Role.Button) { creatingCustom = true }
+                        .padding(horizontal = 14.dp, vertical = 9.dp)
+                )
+            }
         }
         OutlinedTextField(
             value = query,
@@ -153,6 +241,7 @@ fun ExercisesScreen(
                     Text(
                         when {
                             group == FAVOURITES && query.isBlank() -> "No favourites yet. Tap the star on an exercise to add it."
+                            group == CUSTOM && query.isBlank() -> "No custom exercises yet. Tap + Custom to create your own."
                             query.isBlank() -> "No exercises for this filter."
                             group != ALL || equipment != ALL -> "No exercises match \"$query\" here. Try All or Any equipment."
                             else -> "No exercises match \"$query\"."
@@ -167,18 +256,36 @@ fun ExercisesScreen(
                 LaunchedEffect(ex.id, active) { onRowShown(ex) }
                 ExerciseRow(
                     exercise = ex,
-                    subtitle = ex.description.ifBlank { listOf(ExerciseSearch.equipmentLabels(ex.equipment), ExerciseSearch.muscleLabel(ex.muscleGroup)).filter { it.isNotBlank() }.joinToString(" · ") },
+                    subtitle = ex.description.ifBlank {
+                        listOf(
+                            ExerciseSearch.equipmentLabels(ex.equipment),
+                            ExerciseSearch.muscleLabel(ex.muscleGroup.ifBlank { ex.region })
+                        ).filter { it.isNotBlank() }.distinct().joinToString(" · ")
+                    },
                     lifters = state.activeLifters,
                     oneRepMaxFor = { id -> state.oneRepMax(id, ex.id) },
                     unit = state.unit,
                     onClick = { onOpenExercise(ex) },
                     trailing = {
-                        IconButton(onClick = { onToggleFavorite(ex) }) {
-                            Icon(
-                                if (ex.isFavorite) Icons.Filled.Star else Icons.Outlined.StarBorder,
-                                contentDescription = if (ex.isFavorite) "Remove from favourites" else "Add to favourites",
-                                tint = if (ex.isFavorite) CleanColors.Accent else CleanColors.Muted
-                            )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (ex.isCustom && onUpdateCustom != null) {
+                                IconButton(onClick = {
+                                    editingCustom = state.customExercises.firstOrNull { it.id == ex.id }
+                                }) {
+                                    Icon(
+                                        Icons.Outlined.Edit,
+                                        contentDescription = "Edit ${ex.name}",
+                                        tint = CleanColors.Muted
+                                    )
+                                }
+                            }
+                            IconButton(onClick = { onToggleFavorite(ex) }) {
+                                Icon(
+                                    if (ex.isFavorite) Icons.Filled.Star else Icons.Outlined.StarBorder,
+                                    contentDescription = if (ex.isFavorite) "Remove from favourites" else "Add to favourites",
+                                    tint = if (ex.isFavorite) CleanColors.Accent else CleanColors.Muted
+                                )
+                            }
                         }
                     }
                 )

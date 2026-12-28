@@ -52,7 +52,7 @@ class MainActivity : ComponentActivity() {
             val themeMode = themeViewModel.themeMode.collectAsState().value
             val workoutState by mainViewModel.workoutState.collectAsState()
             var showLargeSplash by remember { mutableStateOf(true) }
-            val cleanUiEnabled by CleanUiStore.get(this).isEnabled.collectAsState(initial = false)
+            val cleanUiEnabled by CleanUiStore.get(this).isEnabled.collectAsState(initial = true)
 
             // Keep screen on during active workouts (Issue #42)
             // This prevents screen lock from disconnecting BLE (Issue #43)
@@ -93,7 +93,7 @@ class MainActivity : ComponentActivity() {
                 ) {
                     if (showLargeSplash) {
                         LargeSplashScreen(visible = true)
-                    } else if (cleanUiEnabled) {
+                    } else if (BuildConfig.PLAY_STORE || cleanUiEnabled) {
                         CleanUiHost(mainViewModel)
                     } else {
                         EnhancedMainScreen()

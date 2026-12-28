@@ -2,8 +2,8 @@
 // to talk to. Pages, scripts and data: network first, so updates arrive as soon as you are
 // online, with the cached copy when offline. Content-hashed files (.wasm) never change, so
 // they come from the cache first. Only this app's own origin is cached.
-const CACHE = 'cable-web-v1';
-const SHELL = ['./', 'index.html', 'pwa.js', 'native-ble.js', 'vitruvian.js', 'manifest.webmanifest',
+const CACHE = 'cable-web-v2';
+const SHELL = ['./', 'index.html', 'pwa.js', 'native-ble.js', 'vitruvian.js', 'rest-worker.js', 'keepalive.wav', 'manifest.webmanifest',
   'exercise_dump.json', 'one_rep_max_map.json', 'fonts/symbols.ttf', 'icons/icon-192.png'];
 
 self.addEventListener('install', e => {
@@ -28,4 +28,16 @@ self.addEventListener('fetch', e => {
   } else {
     e.respondWith(fetch(req).then(store).catch(() => caches.match(req, { ignoreSearch: true })));
   }
+});
+
+self.addEventListener('notificationclick', e => {
+  e.notification.close();
+  e.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(list => {
+      for (const client of list) {
+        if ('focus' in client) return client.focus();
+      }
+      return self.clients.openWindow('./');
+    })
+  );
 });

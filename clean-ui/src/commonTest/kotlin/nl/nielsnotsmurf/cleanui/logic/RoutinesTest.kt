@@ -66,4 +66,67 @@ class RoutinesTest {
         val raised = r.copy(percent = 62, raisedFrom = 60)
         assertEquals(listOf(raised), Routines.decode(Routines.encode(listOf(raised))))
     }
+
+    @Test
+    fun `v2 routine with duplicates supersets and timed sets round trips cleanly`() {
+        val items = listOf(
+            RoutineItem("slot1", "bench", "Bench Press", ExerciseSettings(sets = 4, reps = 8), supersetGroupId = "ss1"),
+            RoutineItem("slot2", "custom_pushup", "Push-ups", ExerciseSettings(durationSeconds = 45), supersetGroupId = "ss1"),
+            RoutineItem("slot3", "bench", "Bench Press", ExerciseSettings(sets = 2, reps = 12))
+        )
+        val v2 = Routine(
+            id = "r2",
+            name = "Superset Push",
+            exerciseIds = listOf("bench", "custom_pushup", "bench"),
+            percent = 75,
+            overridesKg = mapOf("me::slot1" to 40f, "me::slot3" to 30f),
+            items = items,
+            supersets = mapOf("ss1" to SupersetConfig("ss1", transitionRestSeconds = 0, roundRestSeconds = 120))
+        )
+        val decoded = Routines.decode(Routines.encode(listOf(v2))).single()
+        assertEquals(3, decoded.items.size)
+        assertEquals(listOf("slot1", "slot2", "slot3"), decoded.items.map { it.itemId })
+        assertEquals(45, decoded.items[1].settings.durationSeconds)
+        assertEquals(0, decoded.supersets["ss1"]?.transitionRestSeconds)
+        assertEquals(120, decoded.supersets["ss1"]?.roundRestSeconds)
+        assertEquals(40f, decoded.overridesKg["me::slot1"])
+        assertEquals(30f, decoded.overridesKg["me::slot3"])
+    }
+
+    @Test
+    fun `pruneExercise removes deleted custom exercise and dissolves singleton superset`() {
+        val v2 = Routine(
+            id = "r2",
+            name = "Mixed",
+            exerciseIds = listOf("bench", "custom_1"),
+            overridesKg = mapOf("me::s1" to 35f, "me::s2" to 10f),
+            items = listOf(
+                RoutineItem("s1", "bench", supersetGroupId = "ss1"),
+                RoutineItem("s2", "custom_1", supersetGroupId = "ss1")
+            ),
+            supersets = mapOf("ss1" to SupersetConfig("ss1"))
+        )
+        val pruned = Routines.pruneExercise(v2, "custom_1")
+        assertEquals(listOf("s1"), pruned.items.map { it.itemId })
+        assertEquals(null, pruned.items.single().supersetGroupId)
+        assertTrue(pruned.supersets.isEmpty())
+        assertEquals(mapOf("me::s1" to 35f), pruned.overridesKg)
+    }
+
+    @Test
+    fun `timed sets with target 0 never block ALL_REPS progression`() {
+        assertTrue(Routines.earnsStep(r, 0L, listOf(10, 0), expectedSets = 2, targets = listOf(10, 0)))
+        assertFalse(Routines.earnsStep(r, 0L, listOf(9, 0), expectedSets = 2, targets = listOf(10, 0)))
+    }
+
+    @Test
+    fun `remapLifters remaps overrides without corrupting routine name or note`() {
+        val tricky = r.copy(name = "me::Push Day", note = "me::note")
+        val remappedJson = Routines.remapLifters(Routines.encode(listOf(tricky)), mapOf("me" to "other"))
+        val decoded = Routines.decode(remappedJson).single()
+        assertEquals("me::Push Day", decoded.name)
+        assertEquals("me::note", decoded.note)
+        assertEquals(30f, decoded.overridesKg["other::a"])
+        assertEquals(null, decoded.overridesKg["me::a"])
+    }
 }

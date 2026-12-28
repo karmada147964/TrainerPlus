@@ -85,9 +85,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.savedstate.read
 import nl.nielsnotsmurf.cleanui.model.ExerciseGuide
-import kotlinx.coroutines.flow.first
 import nl.nielsnotsmurf.cleanui.data.CleanUiStore
-import nl.nielsnotsmurf.cleanui.platform.nowMillis
 import nl.nielsnotsmurf.cleanui.data.rememberCleanUiStore
 import nl.nielsnotsmurf.cleanui.gateway.TrainerGateway
 import nl.nielsnotsmurf.cleanui.theme.CleanColors
@@ -118,7 +116,6 @@ object CleanRoutes {
     const val HISTORY = "clean_history"
     const val SETTINGS = "clean_settings"
     const val DATA = "clean_data"
-    const val STORE_MOVE = "clean_store_move"
     const val ANALYTICS = "clean_analytics"
     const val SETUP = "clean_setup"
     const val ONE_REP_MAX_TEST = "clean_1rm_test"
@@ -284,6 +281,8 @@ private fun SignedInApp(
     val ledScheme by vm.ledScheme.collectAsStateWithLifecycle()
     val uiSounds by vm.uiSounds.collectAsStateWithLifecycle()
     val livePercent by vm.livePercent.collectAsStateWithLifecycle()
+    val liveEffectivePercent by vm.liveEffectivePercent.collectAsStateWithLifecycle()
+    val pendingWeightDecision by vm.currentPendingWeightDecision.collectAsStateWithLifecycle()
     val liveOneRepMaxUpdate by vm.liveOneRepMaxUpdate.collectAsStateWithLifecycle()
     val liveEchoLevel by vm.liveEchoLevel.collectAsStateWithLifecycle()
     val liveRoutineNudge by vm.liveRoutineNudge.collectAsStateWithLifecycle()
@@ -350,19 +349,10 @@ private fun SignedInApp(
         )
     }
 
-    val promptAllowed = !tour.isRunning && live == null && (tourOffered || account.tour(me) != TourStatus.NotSeen)
-    // Copies from outside the stores ask once a week to move to the store version.
-    // Decided once per start, so closing it doesn't bring up the donation request right after.
-    val storeMove = Distribution.storeMove
-    val moveDue by produceState<Boolean?>(null) { value = storeMove != null && store.storeMoveNext.first() <= nowMillis() }
-    if (storeMove != null && moveDue == true && promptAllowed) {
-        StoreMovePrompt(storeMove, store, onOpen = { nav.navigate(CleanRoutes.STORE_MOVE) { launchSingleTop = true } })
-    }
-
     // Once a month (and after "Later"), a short donation request; never over the tour or a workout.
     DonationPrompt(
         store = rememberCleanUiStore(),
-        allowed = !Distribution.playStore && moveDue == false && promptAllowed
+        allowed = !Distribution.playStore && !tour.isRunning && live == null && (tourOffered || account.tour(me) != TourStatus.NotSeen)
     )
 
     // Phones get the tab bar at the bottom; tablets, iPads, landscape and desktop a rail on the
@@ -404,8 +394,7 @@ private fun SignedInApp(
                             onRowShown = vm::requestEstimates,
                             onDisconnect = vm::disconnectTrainer,
                             onConnect = vm::connectTrainer,
-                            onSimulate = vm::useSimulatedTrainer.takeIf { vm.canSimulate },
-                            onStoreMove = { nav.navigate(CleanRoutes.STORE_MOVE) }
+                            onSimulate = vm::useSimulatedTrainer.takeIf { vm.canSimulate }
                         )
                     }
                     composable(
@@ -419,7 +408,11 @@ private fun SignedInApp(
                             onOpenExercise = { vm.openSetup(it); nav.navigate(CleanRoutes.SETUP) },
                             onRowShown = vm::requestEstimates,
                             onToggleFavorite = vm::toggleFavorite,
-                            region = region
+                            region = region,
+                            onAddCustom = vm::addCustomExercise,
+                            onUpdateCustom = vm::updateCustomExercise,
+                            onDeleteCustom = vm::deleteCustomExercise,
+                            routinesUsing = vm::routinesUsingExercise
                         )
                     }
                     composable(CleanRoutes.HISTORY) {
@@ -461,14 +454,6 @@ private fun SignedInApp(
                             onSimulate = vm::useSimulatedTrainer.takeIf { vm.canSimulate }
                         )
                     }
-                    composable(CleanRoutes.STORE_MOVE) {
-                        Column(Modifier.fillMaxSize()) {
-                            ScreenTitle("Move to the store app", onBack = { nav.popBackStack() })
-                            Distribution.storeMove?.let { move ->
-                                Box(Modifier.weight(1f)) { StoreMoveScreen(move, gateway, store) }
-                            }
-                        }
-                    }
                     composable(CleanRoutes.DATA) {
                         Column(Modifier.fillMaxSize()) {
                             ScreenTitle("Your data", onBack = { nav.popBackStack() })
@@ -502,7 +487,12 @@ private fun SignedInApp(
                             onBack = { nav.popBackStack(); Unit },
                             onOpenExercise = { vm.addToWorkout(it); nav.popBackStack() },
                             onRowShown = vm::requestEstimates,
-                            onToggleFavorite = vm::toggleFavorite
+                            onToggleFavorite = vm::toggleFavorite,
+                            onAddCustom = vm::addCustomExercise,
+                            onUpdateCustom = vm::updateCustomExercise,
+                            onDeleteCustom = vm::deleteCustomExercise,
+                            routinesUsing = vm::routinesUsingExercise,
+                            selectOnCreate = true
                         )
                     }
                     composable(CleanRoutes.WORKOUT_PLAN) {
@@ -519,7 +509,7 @@ private fun SignedInApp(
                                 onSaveAsRoutine = vm::saveWorkoutAsRoutine,
                                 onRename = vm::renameWorkout,
                                 onProgression = vm::setProgression,
-                                loadFor = { id, ex -> vm.workoutLoad(id, ex, w) },
+                                loadFor = { id, item -> vm.workoutLoad(id, item, w) },
                                 onPercent = vm::setWorkoutPercent,
                                 onSubstitute = vm::substituteInWorkout,
                                 onRemove = vm::removeFromWorkout,
@@ -532,6 +522,10 @@ private fun SignedInApp(
                                 onExerciseSettings = vm::setExerciseSettings,
                                 onMove = vm::moveInWorkout,
                                 onGroupByEquipment = vm::groupWorkoutByEquipment,
+                                onLinkSuperset = vm::linkSuperset,
+                                onUnlinkSuperset = vm::unlinkFromSuperset,
+                                onUngroupSuperset = vm::ungroupSuperset,
+                                onSupersetConfig = vm::updateSupersetConfig,
                                 onStart = {
                                     if (vm.pendingRaise(w) != null) askRaise = true
                                     else vm.startBuiltWorkout {
@@ -612,11 +606,11 @@ private fun SignedInApp(
                     }
                     composable(CleanRoutes.ACTIVE_WORKOUT) {
                         val l = live
-                        // Load the demo as soon as the exercise is known, so it's ready by the countdown.
-                        val card = state.exercises.firstOrNull { it.name == l?.exerciseName }
+                        // Load the demo as soon as the exercise is known, resolving by exerciseId first (custom-safe).
+                        val card = l?.exerciseId?.takeIf { it.isNotBlank() }?.let { id -> state.exercises.firstOrNull { it.id == id } }
+                            ?: state.exercises.firstOrNull { it.name == l?.exerciseName }
                         val guide by produceState<ExerciseGuide?>(null, card?.id, settings.videos) {
-                            value = if (card == null || !settings.videos) null
-                            else runCatching { gateway.exerciseGuide(card.id) }.getOrNull()
+                            value = if (card == null || !settings.videos) null else vm.guideFor(card)
                         }
                         // A 1RM attempt is running while the test is open underneath.
                         val attemptMode = test != null
@@ -670,7 +664,12 @@ private fun SignedInApp(
                                 onRestartSet = gateway::restartSet,
                                 onMoveSet = gateway::moveSet,
                                 onMoveExercise = gateway::moveExercise,
-                                onLeave = { if (!left) { left = true; nav.popBackStack() } }
+                                onLeave = { if (!left) { left = true; nav.popBackStack() } },
+                                onCompleteBodyweight = vm::completeBodyweightSet,
+                                pendingWeightDecision = pendingWeightDecision,
+                                onResolveWeightDecision = vm::resolveWeightDecision,
+                                onPauseRestAutoAdvance = vm::pauseRestAutoAdvance,
+                                effectivePercent = liveEffectivePercent
                             )
                         }
                     }

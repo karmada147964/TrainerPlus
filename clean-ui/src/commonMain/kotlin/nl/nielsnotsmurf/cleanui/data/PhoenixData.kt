@@ -16,6 +16,7 @@ import kotlinx.serialization.json.put
 import nl.nielsnotsmurf.cleanui.logic.ExerciseSettings
 import nl.nielsnotsmurf.cleanui.logic.LoadCalculator
 import nl.nielsnotsmurf.cleanui.logic.Routine
+import nl.nielsnotsmurf.cleanui.logic.RoutineItem
 import nl.nielsnotsmurf.cleanui.logic.Routines
 import nl.nielsnotsmurf.cleanui.model.EchoLevelChoice
 import nl.nielsnotsmurf.cleanui.model.ExerciseCard
@@ -104,8 +105,8 @@ object PhoenixData {
             val found = rows[id].orEmpty().sortedBy { it.int("orderIndex") ?: 0 }.mapNotNull { row ->
                 val card = exercise(row)
                 if (card == null) row.text("exerciseName")?.let { unknown += it }
-                card?.let { it.id to row }
-            }.distinctBy { it.first }
+                card?.let { it to row }
+            }
             if (found.isEmpty()) return@mapNotNull null
             routine(id, o, found)
         }
@@ -137,35 +138,48 @@ object PhoenixData {
         data.rows("routines").filter { it.long("deletedAt") == null }.map { it.text("profileId") ?: DEFAULT_PROFILE }.toSet()
 
     /** Loads there are in kg, so they become hand-set loads here; reps and sets differ per exercise. */
-    private fun routine(id: String, o: JsonObject, found: List<Pair<String, JsonObject>>): Routine {
+    private fun routine(id: String, o: JsonObject, found: List<Pair<ExerciseCard, JsonObject>>): Routine {
         val owner = o.text("profileId") ?: DEFAULT_PROFILE
-        val settings = found.associate { (exerciseId, row) ->
+        val hasDuplicates = found.map { it.first.id }.distinct().size < found.size
+        val items = found.mapIndexed { idx, (card, row) ->
             val sets = row.text("setReps").orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }
             val mode = modeOf(row.text("mode").orEmpty()) ?: TrainingMode.OLD_SCHOOL
-            exerciseId to ExerciseSettings(
+            val settings = ExerciseSettings(
                 mode = mode,
                 sets = sets.size.coerceIn(1, 10),
                 reps = sets.firstNotNullOfOrNull { it.toIntOrNull() }?.coerceIn(1, 100) ?: 10,
                 echoLevel = row.int("echoLevel")?.let { EchoLevelChoice.entries.getOrNull(it) }.takeIf { mode == TrainingMode.ECHO },
                 eccentricPercent = row.int("eccentricLoad")?.coerceIn(0, 150).takeIf { mode == TrainingMode.ECHO },
-                amrap = row.bool("isAMRAP") == true || (sets.isNotEmpty() && sets.all { it.toIntOrNull() == null })
+                amrap = row.bool("isAMRAP") == true || (sets.isNotEmpty() && sets.all { it.toIntOrNull() == null }),
+                durationSeconds = row.int("duration")?.takeIf { it > 0 }?.coerceIn(5, 600)
+            )
+            RoutineItem(
+                itemId = if (hasDuplicates) Routines.legacyItemId(idx, card.id) else card.id,
+                exerciseId = card.id,
+                fallbackName = card.name,
+                settings = settings
             )
         }
-        val first = settings.getValue(found.first().first)
+        val first = items.first().settings
+        val overrides = items.zip(found).mapNotNull { (item, pair) ->
+            val (_, row) = pair
+            row.float("weightPerCableKg")?.takeIf { it > 0f && item.settings.mode != TrainingMode.ECHO }?.let {
+                "$owner::${item.itemId}" to LoadCalculator.roundToStep(it).coerceIn(LoadCalculator.STEP_KG, LoadCalculator.MAX_KG)
+            }
+        }.toMap()
         return Routine(
             id = id,
             name = o.text("name")?.trim()?.ifEmpty { null } ?: "Routine",
-            exerciseIds = found.map { it.first },
+            exerciseIds = items.map { it.exerciseId },
             sets = first.sets!!,
             reps = first.reps!!,
             mode = first.mode!!,
-            overridesKg = found.mapNotNull { (exerciseId, row) ->
-                row.float("weightPerCableKg")?.takeIf { it > 0f && settings.getValue(exerciseId).mode != TrainingMode.ECHO }?.let {
-                    "$owner::$exerciseId" to LoadCalculator.roundToStep(it).coerceIn(LoadCalculator.STEP_KG, LoadCalculator.MAX_KG)
-                }
-            }.toMap(),
+            overridesKg = overrides,
             lastDoneAt = o.long("lastUsed"),
-            perExercise = settings
+            perExercise = items.groupBy { it.exerciseId }
+                .mapNotNull { (exId, list) -> if (list.size == 1) exId to list.first().settings else null }
+                .toMap(),
+            items = if (hasDuplicates) items else emptyList()
         )
     }
 
@@ -259,7 +273,8 @@ object PhoenixData {
                 }
             }))
             put("routineExercises", array(copies.flatMap { (id, r, l) ->
-                r.exerciseIds.mapNotNull { cards[it] }.mapIndexed { i, card -> routineExercise(id, i, r, l.id, card, match, restSeconds, loadKg) }
+                r.resolvedItems().mapNotNull { item -> cards[item.exerciseId]?.let { item to it } }
+                    .mapIndexed { i, (item, card) -> routineExercise(id, i, r, item, l.id, card, match, restSeconds, loadKg) }
             }))
 
             // Two Cable exercises (bar and handles) can be one there: the heaviest 1RM counts.
@@ -293,14 +308,14 @@ object PhoenixData {
     }
 
     private fun routineExercise(
-        routineId: String, index: Int, r: Routine, lifterId: String, card: ExerciseCard,
+        routineId: String, index: Int, r: Routine, item: RoutineItem, lifterId: String, card: ExerciseCard,
         match: PhoenixExercises, restSeconds: Int, loadKg: (String, String, Int) -> Float?
     ): JsonObject {
-        val own = r.perExercise[card.id]
-        val mode = Routines.modeFor(r.mode, r.perExercise, card.id)
-        val sets = Routines.setsFor(r.sets, r.perExercise, card.id).coerceAtLeast(1)
-        val reps = Routines.repsFor(r.reps, r.perExercise, card.id)
-        val amrap = Routines.amrapFor(r.amrap, r.perExercise, card.id)
+        val own = item.settings
+        val mode = Routines.modeFor(r.mode, own)
+        val sets = Routines.setsFor(r.sets, own).coerceAtLeast(1)
+        val reps = Routines.repsFor(r.reps, own)
+        val amrap = Routines.amrapFor(r.amrap, own)
         val cable = if (card.cableConfig == "SINGLE") "SINGLE" else "DOUBLE"
         return buildJsonObject {
             put("id", "$routineId#$index")
@@ -313,7 +328,7 @@ object PhoenixData {
             put("cableConfig", cable)
             put("orderIndex", index)
             put("setReps", List(sets) { if (amrap) AMRAP else reps.toString() }.joinToString(","))
-            put("weightPerCableKg", if (card.isBodyweight) 0f else r.overridesKg["$lifterId::${card.id}"] ?: loadKg(lifterId, card.id, r.percent) ?: START_KG)
+            put("weightPerCableKg", if (card.isBodyweight) 0f else r.overrideFor(lifterId, item) ?: loadKg(lifterId, card.id, r.percent) ?: START_KG)
             put("mode", when (mode) {
                 TrainingMode.OLD_SCHOOL -> "OldSchool"
                 TrainingMode.PUMP -> "Pump"
@@ -322,10 +337,11 @@ object PhoenixData {
                 TrainingMode.ECCENTRIC_ONLY -> "EccentricOnly"
                 TrainingMode.ECHO -> "Echo"
             })
-            put("eccentricLoad", own?.eccentricPercent ?: 100)
-            put("echoLevel", (own?.echoLevel ?: EchoLevelChoice.HARDER).ordinal)
+            put("eccentricLoad", own.eccentricPercent ?: 100)
+            put("echoLevel", (own.echoLevel ?: EchoLevelChoice.HARDER).ordinal)
             put("restSeconds", restSeconds)
             put("setRestSeconds", List(sets) { restSeconds }.toString())
+            own.durationSeconds?.let { put("duration", it) }
             put("isAMRAP", amrap)
             put("isBodyweight", card.isBodyweight)
         }

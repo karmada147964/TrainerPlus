@@ -23,16 +23,24 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import nl.nielsnotsmurf.cleanui.logic.CustomExercise
+import nl.nielsnotsmurf.cleanui.logic.CustomExercises
 import nl.nielsnotsmurf.cleanui.logic.PinLock
 import nl.nielsnotsmurf.cleanui.data.CleanUiStore
 import nl.nielsnotsmurf.cleanui.gateway.TrainerGateway
 import nl.nielsnotsmurf.cleanui.logic.LoadCalculator
 import nl.nielsnotsmurf.cleanui.logic.OneRepMaxTest
+import nl.nielsnotsmurf.cleanui.logic.PendingWeightDecision
 import nl.nielsnotsmurf.cleanui.logic.WorkoutBuilder
+import nl.nielsnotsmurf.cleanui.logic.WorkoutSchedule
 import nl.nielsnotsmurf.cleanui.logic.Progression
 import nl.nielsnotsmurf.cleanui.logic.ExerciseSettings
 import nl.nielsnotsmurf.cleanui.logic.Routine
+import nl.nielsnotsmurf.cleanui.logic.RoutineItem
 import nl.nielsnotsmurf.cleanui.logic.Routines
+import nl.nielsnotsmurf.cleanui.logic.SupersetConfig
+import nl.nielsnotsmurf.cleanui.logic.WeightAdjustment
+import nl.nielsnotsmurf.cleanui.logic.WeightAdjustmentChoice
 import nl.nielsnotsmurf.cleanui.model.LivePhase
 import nl.nielsnotsmurf.cleanui.model.LiveWorkout
 import nl.nielsnotsmurf.cleanui.platform.formatDate
@@ -48,7 +56,6 @@ import nl.nielsnotsmurf.cleanui.model.SetSpec
 import nl.nielsnotsmurf.cleanui.model.SetKind
 import nl.nielsnotsmurf.cleanui.model.OneRepMaxSource
 import nl.nielsnotsmurf.cleanui.model.ExerciseCard
-import nl.nielsnotsmurf.cleanui.model.LiftRecord
 import nl.nielsnotsmurf.cleanui.model.Lifter
 import nl.nielsnotsmurf.cleanui.model.LifterLoad
 import nl.nielsnotsmurf.cleanui.model.OneRepMax
@@ -59,6 +66,7 @@ import nl.nielsnotsmurf.cleanui.model.WeightUnit
 import nl.nielsnotsmurf.cleanui.theme.CleanColors
 import nl.nielsnotsmurf.cleanui.theme.LifterColors
 import nl.nielsnotsmurf.cleanui.platform.nowMillis
+import kotlin.math.abs
 
 /** A lifter plus the colour the Clean UI draws them in. */
 data class UiLifter(val lifter: Lifter, val color: Color) {
@@ -73,7 +81,8 @@ data class CleanUiState(
     val connection: TrainerConnection = TrainerConnection.Disconnected,
     val unit: WeightUnit = WeightUnit.KG,
     /** lifterId -> exerciseId -> resolved 1RM (stored, history or related). */
-    val oneRepMaxes: Map<String, Map<String, OneRepMax>> = emptyMap()
+    val oneRepMaxes: Map<String, Map<String, OneRepMax>> = emptyMap(),
+    val customExercises: List<CustomExercise> = emptyList()
 ) {
     fun oneRepMax(lifterId: String, exerciseId: String): OneRepMax? = oneRepMaxes[lifterId]?.get(exerciseId)
 
@@ -108,15 +117,25 @@ data class SetupState(
     fun percentFor(setIndex: Int): Int = sets.getOrNull(setIndex)?.percent ?: percent
 }
 
-/** A workout built from muscle groups and a time budget, in equipment order. */
+/** One exercise slot in an open built workout or routine. */
+data class BuiltItem(
+    val itemId: String,
+    val exercise: ExerciseCard,
+    val settings: ExerciseSettings = ExerciseSettings(),
+    val supersetGroupId: String? = null,
+    /** True when an imported routine references a deleted custom exercise. */
+    val isMissing: Boolean = false
+)
+
+/** A workout built from muscle groups or opened from a saved routine, with slot-level identity. */
 data class BuiltWorkout(
     val groups: List<String>,
     val minutes: Int,
-    val exercises: List<ExerciseCard>,
+    val items: List<BuiltItem>,
     val percent: Int = 60,
     val sets: Int = 3,
     val reps: Int = 10,
-    /** "lifterId::exerciseId" -> load set by hand on the plan screen. */
+    /** "lifterId::itemId" -> load set by hand on the plan screen. */
     val overridesKg: Map<String, Float> = emptyMap(),
     /** "lifterId::exerciseId" -> load used last time, for exercises without a 1RM. */
     val lastUsedKg: Map<String, Float> = emptyMap(),
@@ -127,20 +146,22 @@ data class BuiltWorkout(
     val name: String? = null,
     /** Moves swapped out (by [WorkoutBuilder.sameKey]), so swap doesn't bring them back. */
     val swappedOut: Set<String> = emptySet(),
-    /** The base training mode; exercises can use another in [perExercise]. */
+    /** The base training mode; each slot can override in [BuiltItem.settings]. */
     val mode: TrainingMode = TrainingMode.OLD_SCHOOL,
-    /** exerciseId -> its own mode, sets or reps. */
-    val perExercise: Map<String, ExerciseSettings> = emptyMap(),
     /** AMRAP on top of the mode: every set goes to failure. */
-    val amrap: Boolean = false
+    val amrap: Boolean = false,
+    /** Superset rest configurations keyed by group id. */
+    val supersets: Map<String, SupersetConfig> = emptyMap()
 ) {
+    val exercises: List<ExerciseCard> get() = items.map { it.exercise }
     val title: String get() = name ?: groups.joinToString(" & ")
 
-    fun modeFor(exerciseId: String): TrainingMode = Routines.modeFor(mode, perExercise, exerciseId)
-    fun setsFor(exerciseId: String): Int = Routines.setsFor(sets, perExercise, exerciseId)
-    fun repsFor(exerciseId: String): Int = Routines.repsFor(reps, perExercise, exerciseId)
-    fun amrapFor(exerciseId: String): Boolean = Routines.amrapFor(amrap, perExercise, exerciseId)
-    val totalSets: Int get() = exercises.sumOf { setsFor(it.id) }
+    fun modeFor(item: BuiltItem): TrainingMode = Routines.modeFor(mode, item.settings)
+    fun setsFor(item: BuiltItem): Int = Routines.setsFor(sets, item.settings)
+    fun repsFor(item: BuiltItem): Int = Routines.repsFor(reps, item.settings)
+    fun amrapFor(item: BuiltItem): Boolean = Routines.amrapFor(amrap, item.settings)
+    fun durationFor(item: BuiltItem): Int? = Routines.durationFor(item.settings)
+    val totalSets: Int get() = items.sumOf { setsFor(it) }
 }
 
 enum class TestPhase { INTRO, ATTEMPT, RESULT }
@@ -173,6 +194,7 @@ class CleanViewModel(
 ) : ViewModel() {
 
     private val relatedCache = MutableStateFlow<Map<String, Float?>>(emptyMap())
+    private var idNonce = 0
 
     private val uiLifters = combine(gateway.lifters, gateway.activeLifterIds) { all, activeIds ->
         val decorated = all.mapIndexed { i, l -> UiLifter(l, LifterColors.forLifter(l.colorArgb, i)) }
@@ -180,17 +202,27 @@ class CleanViewModel(
         decorated to activeIds.mapNotNull { byId[it] }
     }
 
+    /** Merged library: built-in exercises from gateway + user custom exercises from CleanUiStore. */
+    private val allExercises = combine(
+        gateway.exercises,
+        store.customExercises,
+        gateway.history
+    ) { builtIn, custom, hist ->
+        val lastByEx = hist.groupBy { it.exerciseId }.mapValues { (_, list) -> list.maxOf { it.timestamp } }
+        val customCards = custom.map { it.toCard(lastPerformedAt = lastByEx[it.id]) }
+        val builtInIds = builtIn.map { it.id }.toSet()
+        customCards.filter { it.id !in builtInIds } + builtIn
+    }
+
     private val resolvedOneRepMaxes = combine(
         gateway.lifters,
         store.storedOneRepMaxes,
         relatedCache,
-        gateway.exercises,
+        allExercises,
         store.exerciseOneRepMaxes
     ) { lifters, stored, related, exercises, ownByLifter ->
         lifters.associate { lifter ->
             val storedForLifter = stored[lifter.id].orEmpty()
-            // A 1RM is only ever set by the 1RM test or by hand: normal sets never make or
-            // overwrite one (one cable on a two-cable lift would look like a huge record).
             val exerciseIds = storedForLifter.keys +
                 related.keys.filter { it.startsWith(lifter.id + KEY_SEP) }.map { it.substringAfter(KEY_SEP) }
             val resolved = exerciseIds.mapNotNull { exId ->
@@ -200,14 +232,11 @@ class CleanViewModel(
                     relatedKg = related[relatedKey(lifter.id, exId)]
                 )?.let { exId to it }
             }.toMap()
-            // Every exercise without a real 1RM gets one scaled from the lifter's tested lifts.
             val real = resolved.filterValues { !it.isEstimate }
             val mapped = exercises.mapNotNull { ex ->
-                if (ex.id in real) return@mapNotNull null
+                if (ex.id in real || ex.isBodyweight) return@mapNotNull null
                 store.oneRepMaxMap.estimate(ex.id, real)?.let { ex.id to OneRepMax(it, OneRepMaxSource.RELATED) }
             }
-            // "Update 1RM" during a workout counts for that exercise only: applied last, so it
-            // never feeds the estimates of other exercises above.
             val own = ownByLifter[lifter.id].orEmpty().mapValues { (_, kg) -> OneRepMax(kg, OneRepMaxSource.MANUAL) }
             lifter.id to resolved + mapped + own
         }
@@ -215,12 +244,12 @@ class CleanViewModel(
 
     val state: StateFlow<CleanUiState> = combine(
         uiLifters,
-        gateway.exercises,
+        allExercises,
         gateway.connection,
         gateway.weightUnit,
-        resolvedOneRepMaxes
-    ) { (all, active), exercises, connection, unit, orms ->
-        CleanUiState(all, active, exercises, connection, unit, orms)
+        combine(resolvedOneRepMaxes, store.customExercises) { orms, custom -> orms to custom }
+    ) { (all, active), exercises, connection, unit, (orms, custom) ->
+        CleanUiState(all, active, exercises, connection, unit, orms, custom)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), CleanUiState())
 
     /** Finished workouts for the History tab, newest first. */
@@ -271,15 +300,145 @@ class CleanViewModel(
     private fun ExerciseGuide.respectVideoSetting(): ExerciseGuide =
         if (settings.value.videos) this else copy(videoUrl = null, thumbnailUrl = null)
 
+    /** Returns an [ExerciseGuide] for built-in or custom exercises without failing on custom IDs. */
+    suspend fun guideFor(exercise: ExerciseCard): ExerciseGuide? {
+        if (exercise.isCustom) {
+            return ExerciseGuide(
+                description = exercise.description,
+                region = exercise.region,
+                muscles = exercise.muscles,
+                name = exercise.name
+            ).respectVideoSetting()
+        }
+        return runCatching { gateway.exerciseGuide(exercise.id) }.getOrNull()?.respectVideoSetting()
+    }
+
     private val defaultReps: Int get() = gateway.defaultReps.coerceIn(1, 50)
     private val defaultSets: Int get() = settings.value.defaultSets.coerceIn(1, 10)
     private val defaultKind: SetKind get() = if (settings.value.defaultAmrap) SetKind.AMRAP else SetKind.REPS
     private val defaultPercent: Int get() = settings.value.defaultPercent.coerceIn(30, 100)
-
-    /** Sets and reps always come from Settings, never from what was done last time. */
     private val defaultRest: Int get() = settings.value.defaultRestSeconds.coerceIn(0, 600)
 
     private fun defaultSetList(rest: Int = defaultRest) = List(defaultSets) { SetSpec(kind = defaultKind, reps = defaultReps, restSeconds = rest) }
+
+    // ---- Custom Exercises CRUD ----
+
+    private val customLock = Mutex()
+
+    fun routinesUsingExercise(exerciseId: String): List<Routine> =
+        routines.value.filter { r -> r.resolvedItems().any { it.exerciseId == exerciseId } }
+
+    fun addCustomExercise(
+        name: String,
+        isBodyweight: Boolean,
+        region: String,
+        muscleGroup: String,
+        equipment: List<String>,
+        cableConfig: String,
+        onCreated: ((ExerciseCard) -> Unit)? = null
+    ): String? {
+        val err = CustomExercises.validate(name, region)
+        if (err != null) return err
+        val now = nowMillis()
+        val existingIds = state.value.customExercises.map { it.id }.toSet()
+        var id = CustomExercises.generateId(now, idNonce++)
+        while (id in existingIds) id = CustomExercises.generateId(now, idNonce++)
+        val clean = CustomExercise(
+            id = id,
+            name = name.trim().take(CustomExercises.MAX_NAME_LENGTH),
+            isBodyweight = isBodyweight,
+            region = region.ifBlank { CustomExercises.ALLOWED_REGIONS.first() },
+            muscleGroup = muscleGroup.trim(),
+            equipment = if (isBodyweight) emptyList() else equipment,
+            cableConfig = if (isBodyweight) "DOUBLE" else cableConfig,
+            isFavorite = false,
+            createdAt = now,
+            updatedAt = now
+        )
+        viewModelScope.launch {
+            customLock.withLock {
+                val cur = store.customExercises.first()
+                store.saveCustomExercises(listOf(clean) + cur)
+            }
+            onCreated?.invoke(clean.toCard())
+        }
+        return null
+    }
+
+    fun updateCustomExercise(updated: CustomExercise): String? {
+        val err = CustomExercises.validate(updated.name, updated.region)
+        if (err != null) return err
+        val now = nowMillis()
+        val sanitized = updated.copy(
+            name = updated.name.trim().take(CustomExercises.MAX_NAME_LENGTH),
+            muscleGroup = updated.muscleGroup.trim(),
+            equipment = if (updated.isBodyweight) emptyList() else updated.equipment,
+            cableConfig = if (updated.isBodyweight) "DOUBLE" else updated.cableConfig,
+            updatedAt = now
+        )
+        viewModelScope.launch {
+            var flippedToBodyweight = false
+            customLock.withLock {
+                val cur = store.customExercises.first()
+                val old = cur.firstOrNull { it.id == sanitized.id }
+                flippedToBodyweight = old != null && !old.isBodyweight && sanitized.isBodyweight
+                val next = cur.map { if (it.id == sanitized.id) sanitized else it }
+                store.saveCustomExercises(next)
+            }
+            if (flippedToBodyweight) {
+                // Clear stale 1RMs and cable overrides/modes when converting Cable -> Bodyweight.
+                store.clearExerciseKeys(sanitized.id)
+                updateRoutines { list ->
+                    list.map { r ->
+                        val items = r.resolvedItems()
+                        if (items.none { it.exerciseId == sanitized.id }) return@map r
+                        val cleanedItems = items.map { item ->
+                            if (item.exerciseId != sanitized.id) item
+                            else item.copy(
+                                fallbackName = sanitized.name,
+                                settings = item.settings.copy(mode = null, echoLevel = null, eccentricPercent = null)
+                            )
+                        }
+                        val slotIds = items.filter { it.exerciseId == sanitized.id }.map { it.itemId }.toSet()
+                        val cleanedOverrides = r.overridesKg.filterKeys { k -> k.substringAfter("::", "") !in slotIds }
+                        r.copy(overridesKg = cleanedOverrides).withItems(cleanedItems, r.supersets)
+                    }
+                }
+            }
+            // Refresh open BuiltWorkout cards if this exercise is currently displayed there.
+            val newCard = sanitized.toCard()
+            _workout.update { w ->
+                w?.copy(
+                    items = w.items.map { item ->
+                        if (item.exercise.id == sanitized.id) item.copy(exercise = newCard, isMissing = false) else item
+                    }
+                )
+            }
+        }
+        return null
+    }
+
+    fun deleteCustomExercise(exerciseId: String) {
+        viewModelScope.launch {
+            customLock.withLock {
+                val cur = store.customExercises.first()
+                store.saveCustomExercises(cur.filterNot { it.id == exerciseId })
+            }
+            // Prune deleted custom exercise from routines (dissolving <2 supersets) and clean 1RM keys.
+            updateRoutines { list -> list.map { r -> Routines.pruneExercise(r, exerciseId) } }
+            store.clearExerciseKeys(exerciseId)
+            _workout.update { w ->
+                if (w == null) null
+                else {
+                    val remaining = w.items.filterNot { it.exercise.id == exerciseId }
+                    val (normItems, normSupersets) = normalizeBuilt(remaining, w.supersets)
+                    w.copy(items = normItems, supersets = normSupersets)
+                }
+            }
+        }
+    }
+
+    // ---- Setup ----
 
     private val _setup = MutableStateFlow<SetupState?>(null)
     val setup: StateFlow<SetupState?> = _setup.asStateFlow()
@@ -301,7 +460,6 @@ class CleanViewModel(
     fun toggleLifter(lifterId: String) {
         val current = state.value.activeLifters.map { it.id }
         val next = if (lifterId in current) current - lifterId else current + lifterId
-        // Someone always has to be training.
         if (next.isNotEmpty() && next.size <= MAX_LIFTERS) gateway.setActiveLifters(next)
     }
 
@@ -310,6 +468,7 @@ class CleanViewModel(
      * Called as rows scroll into view; each pair is only asked once.
      */
     fun requestEstimates(exercise: ExerciseCard) {
+        if (exercise.isBodyweight || exercise.isCustom) return
         val s = state.value
         s.activeLifters.forEach { l ->
             val key = relatedKey(l.id, exercise.id)
@@ -324,37 +483,39 @@ class CleanViewModel(
 
     fun openSetup(exercise: ExerciseCard) {
         requestEstimates(exercise)
+        // Bodyweight exercises default to rep-based (durationSeconds = null) so lifters can freely
+        // toggle between Count reps and Timed on SetSetupScreen.
         _setup.value = SetupState(
             exercise = exercise,
             sets = defaultSetList(),
             percent = defaultPercent,
-            durationSeconds = if (exercise.isBodyweight) 30 else null
+            durationSeconds = null
         )
         viewModelScope.launch {
-            // Mode and cables follow what the first lifter did last time. Sets and reps don't:
-            // they always come from Settings and only change on this screen.
             val lifter = state.value.activeLifters.firstOrNull()?.id ?: return@launch
             val last = runCatching { gateway.lastPlan(lifter, exercise) }.getOrNull() ?: return@launch
             _setup.update {
                 it?.copy(
-                    mode = last.mode,
-                    durationSeconds = last.durationSeconds ?: if (exercise.isBodyweight) 30 else null,
+                    mode = if (exercise.isBodyweight) TrainingMode.OLD_SCHOOL else last.mode,
+                    durationSeconds = last.durationSeconds,
                     cableConfig = last.cableConfig,
                     eccentricLoadPercent = last.eccentricLoadPercent,
                     echoLevel = last.echoLevel,
-                    progressionKg = last.progressionKg
+                    progressionKg = if (exercise.isBodyweight) 0f else last.progressionKg
                 )
             }
         }
         viewModelScope.launch {
-            val guide = runCatching { gateway.exerciseGuide(exercise.id) }.getOrNull()?.respectVideoSetting() ?: return@launch
+            val guide = guideFor(exercise) ?: return@launch
             _setup.update { if (it?.exercise?.id == exercise.id) it.copy(guide = guide) else it }
         }
-        viewModelScope.launch {
-            val last = state.value.activeLifters.mapNotNull { l ->
-                gateway.lastUsedLoadKg(l.id, exercise)?.let { l.id to it }
-            }.toMap()
-            _setup.update { it?.copy(lastUsedKg = last) }
+        if (!exercise.isBodyweight) {
+            viewModelScope.launch {
+                val last = state.value.activeLifters.mapNotNull { l ->
+                    gateway.lastUsedLoadKg(l.id, exercise)?.let { l.id to it }
+                }.toMap()
+                _setup.update { it?.copy(lastUsedKg = last) }
+            }
         }
     }
 
@@ -363,19 +524,14 @@ class CleanViewModel(
     }
 
     fun setPercent(percent: Int) = updateSetup {
-        // A new % replaces hand-set loads for lifters who have a 1RM.
         val keep = it.overridesKg.filterKeys { id -> state.value.oneRepMax(id, it.exercise.id) == null }
         it.copy(percent = percent.coerceIn(30, 100), overridesKg = keep)
     }
 
-    /** The load each active lifter would start with (their first set). */
     fun loadFor(lifterId: String, setup: SetupState): Float = loadFor(lifterId, setup, 0)
 
-    /**
-     * A lifter's load for one set. A set with its own % scales from the lifter's base load,
-     * so hand-set loads and lifters without a 1RM follow the same ratio.
-     */
     fun loadFor(lifterId: String, setup: SetupState, setIndex: Int): Float {
+        if (setup.exercise.isBodyweight) return 0f
         val pct = setup.percentFor(setIndex)
         val orm = state.value.oneRepMax(lifterId, setup.exercise.id)
         val base = setup.overridesKg[lifterId]
@@ -386,10 +542,20 @@ class CleanViewModel(
     }
 
     fun toggleFavorite(exercise: ExerciseCard) {
-        viewModelScope.launch { runCatching { gateway.toggleFavorite(exercise.id) } }
+        viewModelScope.launch {
+            if (exercise.isCustom) {
+                customLock.withLock {
+                    val cur = store.customExercises.first()
+                    store.saveCustomExercises(cur.map { if (it.id == exercise.id) it.copy(isFavorite = !it.isFavorite) else it })
+                }
+            } else {
+                runCatching { gateway.toggleFavorite(exercise.id) }
+            }
+        }
     }
 
     fun nudgeLoad(lifterId: String, deltaKg: Float) = updateSetup {
+        if (it.exercise.isBodyweight) return@updateSetup it
         val now = loadFor(lifterId, it)
         val next = LoadCalculator.roundToStep(now + deltaKg).coerceIn(LoadCalculator.STEP_KG, LoadCalculator.MAX_KG)
         it.copy(overridesKg = it.overridesKg + (lifterId to next))
@@ -404,35 +570,63 @@ class CleanViewModel(
         }
         val plan = SetPlan(
             exercise = s.exercise,
-            mode = s.mode,
-            percentOfOneRepMax = s.percent,
+            mode = if (s.exercise.isBodyweight) TrainingMode.OLD_SCHOOL else s.mode,
+            percentOfOneRepMax = if (s.exercise.isBodyweight) 0 else s.percent,
             sets = s.sets,
             loads = lifters.map { l -> LifterLoad(l.id, s.sets.indices.map { i -> loadFor(l.id, s, i) }) },
-            cableConfig = s.cableConfig,
+            cableConfig = if (s.exercise.isBodyweight) "DOUBLE" else s.cableConfig,
             durationSeconds = s.durationSeconds,
             eccentricLoadPercent = s.eccentricLoadPercent,
             echoLevel = s.echoLevel,
-            progressionKg = s.progressionKg
+            progressionKg = if (s.exercise.isBodyweight) 0f else s.progressionKg,
+            planId = s.exercise.id
         )
+        val schedule = WorkoutSchedule.build(listOf(plan))
         _setup.update { it?.copy(isStarting = true) }
-        viewModelScope.launch { store.setLastPercent(s.exercise.id, s.percent) }
-        gateway.startExercise(
-            plan,
+        if (!s.exercise.isBodyweight) {
+            viewModelScope.launch { store.setLastPercent(s.exercise.id, s.percent) }
+        }
+        gateway.startScheduledWorkout(
+            name = s.exercise.name,
+            schedule = schedule,
             onStarted = {
                 _setup.update { it?.copy(isStarting = false) }
-                startedLive(listOf(plan))
+                startedLive(listOf(plan), routine = null)
                 onStarted()
             },
             onFailed = { msg -> _setup.update { it?.copy(isStarting = false, error = msg) } }
         )
     }
 
-    // ---- Muscle-group workout ----
+    // ---- Muscle-group workout & Routine editor ----
 
     private val _workout = MutableStateFlow<BuiltWorkout?>(null)
     val workout: StateFlow<BuiltWorkout?> = _workout.asStateFlow()
 
-    /** Ranks exercises for the builder: real 1RMs first, then estimates, favourites and popular ones. */
+    private fun nextItemId(exerciseId: String, existing: Set<String>): String {
+        val clean = exerciseId.replace("::", "_").replace("|", "_")
+        val base = "s_${nowMillis().toString(36)}_${(idNonce++).toString(36)}_${clean.take(8)}"
+        var id = base
+        var n = 2
+        while (id in existing) id = "${base}_${n++}"
+        return id
+    }
+
+    private fun normalizeBuilt(
+        items: List<BuiltItem>,
+        supersets: Map<String, SupersetConfig>
+    ): Pair<List<BuiltItem>, Map<String, SupersetConfig>> {
+        val byItemId = items.associateBy { it.itemId }
+        val (normRoutineItems, normSupersets) = Routines.normalize(
+            items.map { RoutineItem(it.itemId, it.exercise.id, it.exercise.name, it.settings, it.supersetGroupId) },
+            supersets
+        )
+        val rebuilt = normRoutineItems.mapNotNull { ri ->
+            byItemId[ri.itemId]?.copy(settings = ri.settings, supersetGroupId = ri.supersetGroupId)
+        }
+        return rebuilt to normSupersets
+    }
+
     private fun builderScore(ex: ExerciseCard): Float {
         val s = state.value
         val orms = s.activeLifters.mapNotNull { s.oneRepMax(it.id, ex.id) }
@@ -444,7 +638,20 @@ class CleanViewModel(
         val s = state.value
         val count = WorkoutBuilder.exerciseCount(minutes, s.activeLifters.size, groups.size, defaultSets)
         val exercises = WorkoutBuilder.build(s.exercises, groups, count, ::builderScore)
-        _workout.value = BuiltWorkout(groups, minutes, exercises, percent = defaultPercent, sets = defaultSets, reps = defaultReps, amrap = settings.value.defaultAmrap)
+        val used = mutableSetOf<String>()
+        val items = exercises.map { ex ->
+            val id = nextItemId(ex.id, used).also { used += it }
+            BuiltItem(itemId = id, exercise = ex)
+        }
+        _workout.value = BuiltWorkout(
+            groups = groups,
+            minutes = minutes,
+            items = items,
+            percent = defaultPercent,
+            sets = defaultSets,
+            reps = defaultReps,
+            amrap = settings.value.defaultAmrap
+        )
         exercises.forEach(::prepareWorkoutExercise)
     }
 
@@ -454,90 +661,214 @@ class CleanViewModel(
      */
     private fun editWorkout(transform: (BuiltWorkout) -> BuiltWorkout) {
         val w = _workout.value ?: return
-        val next = transform(w).copy(error = null)
+        val raw = transform(w).copy(error = null)
+        val (normItems, normSupersets) = normalizeBuilt(raw.items, raw.supersets)
+        val validSlots = normItems.map { it.itemId }.toSet()
+        val next = raw.copy(
+            items = normItems,
+            supersets = normSupersets,
+            overridesKg = raw.overridesKg.filterKeys { k -> k.substringAfter("::", "") in validSlots }
+        )
         _workout.value = next
         next.routineId?.let { id ->
+            val routineItems = next.items.map {
+                RoutineItem(
+                    itemId = it.itemId,
+                    exerciseId = it.exercise.id,
+                    fallbackName = it.exercise.name,
+                    settings = it.settings,
+                    supersetGroupId = it.supersetGroupId
+                )
+            }
             updateRoutine(id) {
                 it.copy(
                     name = next.name ?: it.name,
-                    exerciseIds = next.exercises.map(ExerciseCard::id),
                     percent = next.percent,
                     sets = next.sets,
                     reps = next.reps,
                     overridesKg = next.overridesKg,
-                    // A % picked by hand replaces the automatic raise: nothing left to confirm.
                     raisedFrom = it.raisedFrom.takeIf { _ -> next.percent == it.percent },
                     mode = next.mode,
-                    perExercise = next.perExercise,
                     amrap = next.amrap
-                )
+                ).withItems(routineItems, next.supersets)
             }
         }
     }
 
-    /** Swaps [exercise] for one in the same group on different equipment, never a move already in the workout. */
-    fun substituteInWorkout(exercise: ExerciseCard) {
+    /** Swaps the slot [itemId] for another exercise in the same region. */
+    fun substituteInWorkout(itemId: String) {
         val w = _workout.value ?: return
-        val sub = WorkoutBuilder.substitute(exercise, w.exercises, state.value.exercises, ::builderScore, w.swappedOut)
+        val target = w.items.firstOrNull { it.itemId == itemId } ?: return
+        val sub = WorkoutBuilder.substitute(target.exercise, w.exercises, state.value.exercises, ::builderScore, w.swappedOut)
         if (sub == null) {
-            _workout.update { it?.copy(error = "No other ${exercise.region.lowercase()} exercise to swap in. Add one by hand instead.") }
+            _workout.update { it?.copy(error = "No other ${target.exercise.region.lowercase()} exercise to swap in. Add one by hand instead.") }
             return
         }
         editWorkout {
             it.copy(
-                exercises = WorkoutBuilder.swap(it.exercises, exercise, sub),
-                swappedOut = it.swappedOut + WorkoutBuilder.sameKey(exercise)
+                items = it.items.map { item ->
+                    if (item.itemId == itemId) item.copy(exercise = sub, isMissing = false) else item
+                },
+                overridesKg = it.overridesKg.filterKeys { k -> k.substringAfter("::", "") != itemId },
+                swappedOut = it.swappedOut + WorkoutBuilder.sameKey(target.exercise)
             )
         }
         prepareWorkoutExercise(sub)
     }
 
-    fun removeFromWorkout(exercise: ExerciseCard) =
-        editWorkout { w -> w.copy(exercises = w.exercises.filterNot { it.id == exercise.id }, perExercise = w.perExercise - exercise.id) }
+    fun removeFromWorkout(itemId: String) =
+        editWorkout { w ->
+            w.copy(
+                items = w.items.filterNot { it.itemId == itemId },
+                overridesKg = w.overridesKg.filterKeys { k -> k.substringAfter("::", "") != itemId }
+            )
+        }
 
-    /** Moves an exercise one place up (negative [delta]) or down in the open workout. */
-    fun moveInWorkout(exercise: ExerciseCard, delta: Int) = editWorkout { w ->
-        w.copy(exercises = WorkoutBuilder.move(w.exercises, w.exercises.indexOfFirst { it.id == exercise.id }, delta))
+    /** Moves the slot [itemId] one place up (negative [delta]) or down without fracturing supersets. */
+    fun moveInWorkout(itemId: String, delta: Int) = editWorkout { w ->
+        val idx = w.items.indexOfFirst { it.itemId == itemId }
+        val to = idx + delta
+        if (idx !in w.items.indices || to !in w.items.indices) return@editWorkout w
+        val currentGroup = w.items[idx].supersetGroupId
+        val targetGroup = w.items[to].supersetGroupId
+        val list = w.items.toMutableList()
+        if (currentGroup != null && currentGroup == targetGroup) {
+            // Reorder inside the same superset.
+            list.add(to, list.removeAt(idx))
+        } else if (currentGroup != null) {
+            // Move the entire contiguous superset block past the neighboring block.
+            val start = list.indexOfFirst { it.supersetGroupId == currentGroup }
+            val end = list.indexOfLast { it.supersetGroupId == currentGroup }
+            val block = list.subList(start, end + 1).toList()
+            val rest = list.filterIndexed { i, _ -> i !in start..end }.toMutableList()
+            val insertAt = if (delta < 0) (start - 1).coerceAtLeast(0) else (start + 1).coerceAtMost(rest.size)
+            rest.addAll(insertAt, block)
+            return@editWorkout w.copy(items = rest)
+        } else if (targetGroup != null) {
+            // Hop cleanly over the neighboring superset block without landing inside it.
+            val start = list.indexOfFirst { it.supersetGroupId == targetGroup }
+            val end = list.indexOfLast { it.supersetGroupId == targetGroup }
+            val moved = list.removeAt(idx)
+            val dest = if (delta < 0) start else end // after removeAt(idx), end shifts to end-1, +1 = end
+            list.add(dest.coerceIn(0, list.size), moved)
+        } else {
+            list.add(to, list.removeAt(idx))
+        }
+        w.copy(items = list)
     }
 
-    /** Puts exercises on the same equipment back to back, so the bar or handles change least. */
-    fun groupWorkoutByEquipment() = editWorkout { it.copy(exercises = WorkoutBuilder.orderByEquipment(it.exercises)) }
+    /** Links two slots into a contiguous superset group (joining an existing group if present). */
+    fun linkSuperset(itemIdA: String, itemIdB: String) = editWorkout { w ->
+        val idxA = w.items.indexOfFirst { it.itemId == itemIdA }
+        val idxB = w.items.indexOfFirst { it.itemId == itemIdB }
+        if (idxA < 0 || idxB < 0 || idxA == idxB) return@editWorkout w
+        val a = w.items[idxA]
+        val b = w.items[idxB]
+        val groupId = a.supersetGroupId ?: b.supersetGroupId ?: "ss_${nowMillis().toString(36)}_${(idNonce++).toString(36)}"
+        val list = w.items.toMutableList()
+        // If merging two existing groups, fold b's group into a's group; otherwise make b adjacent to a.
+        val groupB = b.supersetGroupId
+        val updated = if (groupB != null && groupB != groupId) {
+            val moving = list.filter { it.supersetGroupId == groupB }.map { it.copy(supersetGroupId = groupId) }
+            val remaining = list.filterNot { it.supersetGroupId == groupB }.toMutableList()
+            val insertAfter = remaining.indexOfLast { it.supersetGroupId == groupId || it.itemId == itemIdA }
+            remaining.addAll(insertAfter + 1, moving)
+            remaining
+        } else {
+            val itemB = list.removeAt(idxB).copy(supersetGroupId = groupId)
+            val newIdxA = list.indexOfFirst { it.itemId == itemIdA }
+            list[newIdxA] = list[newIdxA].copy(supersetGroupId = groupId)
+            val insertAfter = list.indexOfLast { it.supersetGroupId == groupId }
+            list.add(insertAfter + 1, itemB)
+            list
+        }
+        val nextSupersets = if (groupId in w.supersets) w.supersets else w.supersets + (groupId to SupersetConfig(id = groupId))
+        w.copy(items = updated, supersets = nextSupersets)
+    }
 
-    /** The base training mode for every exercise that has no mode of its own. */
+    /** Removes [itemId] from its superset group (auto-dissolving groups reduced to < 2 items). */
+    fun unlinkFromSuperset(itemId: String) = editWorkout { w ->
+        val idx = w.items.indexOfFirst { it.itemId == itemId }
+        if (idx < 0) return@editWorkout w
+        val g = w.items[idx].supersetGroupId ?: return@editWorkout w
+        val list = w.items.toMutableList()
+        val unlinked = list.removeAt(idx).copy(supersetGroupId = null)
+        val lastOfGroup = list.indexOfLast { it.supersetGroupId == g }
+        // Place immediately after the remaining superset block so remaining members stay contiguous.
+        val insertAt = if (lastOfGroup >= 0) lastOfGroup + 1 else idx.coerceAtMost(list.size)
+        list.add(insertAt, unlinked)
+        w.copy(items = list)
+    }
+
+    fun ungroupSuperset(groupId: String) = editWorkout { w ->
+        w.copy(
+            items = w.items.map { if (it.supersetGroupId == groupId) it.copy(supersetGroupId = null) else it },
+            supersets = w.supersets - groupId
+        )
+    }
+
+    fun updateSupersetConfig(groupId: String, transitionRestSeconds: Int, roundRestSeconds: Int?) = editWorkout { w ->
+        val cur = w.supersets[groupId] ?: SupersetConfig(groupId)
+        val next = cur.copy(
+            transitionRestSeconds = transitionRestSeconds.coerceIn(
+                SupersetConfig.MIN_TRANSITION_REST,
+                SupersetConfig.MAX_TRANSITION_REST
+            ),
+            roundRestSeconds = roundRestSeconds?.coerceIn(0, 600)
+        )
+        w.copy(supersets = w.supersets + (groupId to next))
+    }
+
+    /** Puts standalone items and atomic superset blocks on the same equipment back to back. */
+    fun groupWorkoutByEquipment() = editWorkout { w ->
+        val byItemId = w.items.associateBy { it.itemId }
+        val byExId = w.items.associate { it.exercise.id to it.exercise }
+        val ordered = WorkoutBuilder.orderBlocksByEquipment(
+            w.items.map { RoutineItem(it.itemId, it.exercise.id, it.exercise.name, it.settings, it.supersetGroupId) },
+            byExId
+        ).mapNotNull { byItemId[it.itemId] }
+        w.copy(items = ordered)
+    }
+
     fun setWorkoutMode(mode: TrainingMode) = editWorkout { it.copy(mode = mode) }
 
-    /** AMRAP for every exercise that has no AMRAP choice of its own. */
     fun setWorkoutAmrap(on: Boolean) = editWorkout { it.copy(amrap = on) }
 
-    /** One exercise's own mode, sets and reps; values equal to the workout's are cleared. */
-    fun setExerciseSettings(exercise: ExerciseCard, settings: ExerciseSettings) = editWorkout { w ->
+    /** One slot's own mode, sets, reps, Echo, AMRAP, or timed duration; values equal to workout base are cleared. */
+    fun setExerciseSettings(itemId: String, settings: ExerciseSettings) = editWorkout { w ->
+        val target = w.items.firstOrNull { it.itemId == itemId } ?: return@editWorkout w
         val clean = ExerciseSettings(
-            mode = settings.mode?.takeIf { it != w.mode },
+            mode = if (target.exercise.isBodyweight) null else settings.mode?.takeIf { it != w.mode },
             sets = settings.sets?.coerceIn(1, 10)?.takeIf { it != w.sets },
             reps = settings.reps?.coerceIn(1, 50)?.takeIf { it != w.reps },
-            echoLevel = settings.echoLevel?.takeIf { it != EchoLevelChoice.HARDER },
-            eccentricPercent = settings.eccentricPercent?.coerceIn(0, 150)?.takeIf { it != 100 },
-            amrap = settings.amrap?.takeIf { it != w.amrap }
+            echoLevel = if (target.exercise.isBodyweight) null else settings.echoLevel?.takeIf { it != EchoLevelChoice.HARDER },
+            eccentricPercent = if (target.exercise.isBodyweight) null else settings.eccentricPercent?.coerceIn(0, 150)?.takeIf { it != 100 },
+            amrap = settings.amrap?.takeIf { it != w.amrap },
+            durationSeconds = settings.durationSeconds?.coerceIn(5, 600)
         )
-        w.copy(perExercise = if (clean.isDefault) w.perExercise - exercise.id else w.perExercise + (exercise.id to clean))
+        w.copy(items = w.items.map { if (it.itemId == itemId) it.copy(settings = clean) else it })
     }
 
-    /** Adds an exercise picked from the library to the open workout. */
+    /**
+     * Adds an exercise picked from the library to the open workout.
+     * Supports BOTH bodyweight exercises and adding the same exercise multiple times.
+     */
     fun addToWorkout(exercise: ExerciseCard) {
         val w = _workout.value ?: return
-        when {
-            exercise.isBodyweight ->
-                _workout.update { it?.copy(error = "${exercise.name} is a bodyweight exercise, so it has no load to set. Pick a cable exercise.") }
-            WorkoutBuilder.isIn(exercise, w.exercises) ->
-                _workout.update { it?.copy(error = "${exercise.name.trim()} is already in this workout.") }
-            else -> {
-                editWorkout { it.copy(exercises = WorkoutBuilder.add(it.exercises, exercise)) }
-                prepareWorkoutExercise(exercise)
+        val existingIds = w.items.map { it.itemId }.toSet()
+        val newItem = BuiltItem(itemId = nextItemId(exercise.id, existingIds), exercise = exercise)
+        editWorkout { cur ->
+            // Append after the last non-superset item on matching equipment (or at end), never splitting a superset.
+            val at = cur.items.indexOfLast {
+                it.supersetGroupId == null && it.exercise.equipment.equals(exercise.equipment, ignoreCase = true)
             }
+            val nextItems = if (at < 0) cur.items + newItem
+            else cur.items.toMutableList().apply { add(at + 1, newItem) }
+            cur.copy(items = nextItems)
         }
+        prepareWorkoutExercise(exercise)
     }
 
-    /** Lets go of the trainer, so it can be used by another phone or browser without a power cycle. */
     fun disconnectTrainer() = gateway.disconnectTrainer()
     fun connectTrainer() = gateway.connectTrainer()
     val canSimulate: Boolean get() = gateway.canSimulate
@@ -545,7 +876,6 @@ class CleanViewModel(
 
     // ---- Routines ----
 
-    /** Saved routines in the order the user put them in (moved with the arrows). */
     val routines: StateFlow<List<Routine>> = store.routines
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
@@ -558,28 +888,65 @@ class CleanViewModel(
     private fun updateRoutine(id: String, transform: (Routine) -> Routine) =
         updateRoutines { list -> list.map { if (it.id == id) transform(it) else it } }
 
-    /** Opens [routine] on the plan screen, with loads from each lifter's 1RM at the routine's %. */
+    /** Opens [routine] on the plan screen; handles missing/deleted custom exercises gracefully. */
     fun openRoutine(routine: Routine) {
         val byId = state.value.exercises.associateBy { it.id }
-        val exercises = routine.exerciseIds.mapNotNull { byId[it] }
+        val resolved = routine.resolvedItems()
+        val items = resolved.map { item ->
+            val card = byId[item.exerciseId]
+            if (card != null) {
+                BuiltItem(
+                    itemId = item.itemId,
+                    exercise = card,
+                    settings = item.settings,
+                    supersetGroupId = item.supersetGroupId
+                )
+            } else {
+                BuiltItem(
+                    itemId = item.itemId,
+                    exercise = ExerciseCard(
+                        id = item.exerciseId,
+                        name = item.fallbackName.ifBlank { "Deleted exercise" },
+                        muscleGroup = "",
+                        equipment = "Bodyweight"
+                    ),
+                    settings = item.settings,
+                    supersetGroupId = item.supersetGroupId,
+                    isMissing = true
+                )
+            }
+        }
+        val migratedOverrides = buildMap {
+            putAll(routine.overridesKg)
+            // Ensure legacy overrides keyed by exerciseId also resolve on itemId in the editor.
+            if (routine.items.isEmpty()) {
+                resolved.forEach { item ->
+                    routine.overridesKg.forEach { (k, v) ->
+                        val sep = k.indexOf(KEY_SEP)
+                        if (sep > 0 && k.substring(sep + KEY_SEP.length) == item.exerciseId) {
+                            put("${k.substring(0, sep)}$KEY_SEP${item.itemId}", v)
+                        }
+                    }
+                }
+            }
+        }
         _workout.value = BuiltWorkout(
-            groups = exercises.map { it.region }.filter { it.isNotBlank() }.distinct(),
+            groups = items.map { it.exercise.region }.filter { it.isNotBlank() }.distinct(),
             minutes = 0,
-            exercises = exercises,
+            items = items,
             percent = routine.percent,
             sets = routine.sets,
             reps = routine.reps,
-            overridesKg = routine.overridesKg,
+            overridesKg = migratedOverrides,
             routineId = routine.id,
             name = routine.name,
             mode = routine.mode,
-            perExercise = routine.perExercise,
-            amrap = routine.amrap
+            amrap = routine.amrap,
+            supersets = routine.supersets
         )
-        exercises.forEach(::prepareWorkoutExercise)
+        items.filterNot { it.isMissing }.map { it.exercise }.distinctBy { it.id }.forEach(::prepareWorkoutExercise)
     }
 
-    /** A new, empty routine, opened to add exercises to. */
     fun newRoutine() {
         val now = nowMillis()
         val routine = Routine(
@@ -595,23 +962,24 @@ class CleanViewModel(
         openRoutine(routine)
     }
 
-    /** Keeps the built workout as a routine; later changes on the plan screen go into it. */
     fun saveWorkoutAsRoutine(name: String) {
         val w = _workout.value ?: return
         val now = nowMillis()
+        val routineItems = w.items.map {
+            RoutineItem(it.itemId, it.exercise.id, it.exercise.name, it.settings, it.supersetGroupId)
+        }
         val routine = Routine(
             id = "r$now",
-            name = name.trim().ifBlank { w.groups.joinToString(" & ") },
-            exerciseIds = w.exercises.map(ExerciseCard::id),
+            name = name.trim().ifBlank { w.groups.joinToString(" & ").ifBlank { "Routine" } },
+            exerciseIds = routineItems.map { it.exerciseId },
             percent = w.percent,
             sets = w.sets,
             reps = w.reps,
             overridesKg = w.overridesKg,
             lastRaisedAt = now,
             mode = w.mode,
-            perExercise = w.perExercise,
             amrap = w.amrap
-        )
+        ).withItems(routineItems, w.supersets)
         updateRoutines { it + routine }
         _workout.update { it?.copy(routineId = routine.id, name = routine.name, error = null) }
     }
@@ -621,7 +989,6 @@ class CleanViewModel(
         editWorkout { it.copy(name = name.trim()) }
     }
 
-    /** Moves a routine one place up (-1) or down (+1) in the list. */
     fun moveRoutine(id: String, delta: Int) {
         updateRoutines { list ->
             val from = list.indexOfFirst { it.id == id }
@@ -636,7 +1003,6 @@ class CleanViewModel(
         _workout.update { if (it?.routineId == id) it.copy(routineId = null) else it }
     }
 
-    /** Sets how the open routine progresses. The weekly clock starts now. */
     fun setProgression(progression: Progression, stepPercent: Int, everyWeeks: Int) {
         val id = _workout.value?.routineId ?: return
         updateRoutine(id) {
@@ -649,11 +1015,11 @@ class CleanViewModel(
         }
     }
 
-    /** The routine being trained, with the reps of each set done so far. */
+    /** The routine being trained, keyed by slot planId (immune to duplicate exercise names). */
     private data class RoutineRun(
         val routineId: String,
         val expectedSets: Int,
-        /** Exercise name -> its target reps. */
+        /** planId -> target reps (0 for timed sets so timed sets never block ALL_REPS). */
         val targets: Map<String, Int> = emptyMap(),
         val reps: Map<String, Int> = emptyMap()
     )
@@ -665,9 +1031,12 @@ class CleanViewModel(
             gateway.liveWorkout.collect { live ->
                 val run = routineRun ?: return@collect
                 when (live?.phase) {
-                    LivePhase.SET_DONE -> routineRun = run.copy(
-                        reps = run.reps + ("${live.exerciseName}|${live.setNumber}|${live.lifterId}" to live.doneReps)
-                    )
+                    LivePhase.SET_DONE -> {
+                        val slot = live.planId.ifBlank { live.exerciseName }
+                        routineRun = run.copy(
+                            reps = run.reps + ("$slot|${live.setNumber}|${resolveLiveLifterId(live)}" to live.doneReps)
+                        )
+                    }
                     LivePhase.FINISHED -> { routineRun = null; finishRoutine(run) }
                     else -> Unit
                 }
@@ -675,9 +1044,9 @@ class CleanViewModel(
         }
     }
 
-    // ---- Changes made during the workout, offered to the routine at the end ----
+    // ---- Changes made during the workout + 4-Option Weight Decision ----
 
-    /** Exercise id -> what was set by hand on the Continue screen: reps, and kg per lifter id. */
+    /** Slot planId -> what was set by hand: reps, kg per lifter id, Echo level. */
     data class LiveEdit(
         val reps: Int? = null,
         val kgByLifter: Map<String, Float> = emptyMap(),
@@ -686,70 +1055,142 @@ class CleanViewModel(
         val isEmpty: Boolean get() = reps == null && kgByLifter.isEmpty() && echoLevel == null
     }
 
-    /** Shown on the finished screen: keep the reps and loads set by hand in the routine? */
     data class RoutineSaveOffer(val routineId: String, val routineName: String, val edits: Map<String, LiveEdit>)
 
     private val liveEdits = mutableMapOf<String, LiveEdit>()
-    /** Id and name of the routine being trained, if the workout came from one. */
     private var liveRoutine: Pair<String, String>? = null
     private var livePlans: List<SetPlan> = emptyList()
+    private var wasLiveActive: Boolean = false
     private val _routineSaveOffer = MutableStateFlow<RoutineSaveOffer?>(null)
     val routineSaveOffer: StateFlow<RoutineSaveOffer?> = _routineSaveOffer.asStateFlow()
 
-    private fun liveExerciseId(live: LiveWorkout?): String? =
-        live?.let { l -> livePlans.firstOrNull { it.exercise.name == l.exerciseName }?.exercise?.id }
+    /** Baseline planned load per (planId, lifterId) captured at start / % slider change / choice resolution. */
+    private val baselinePlannedKg = mutableMapOf<Pair<String, String>, Float>()
 
-    /** Bumped on every change to [liveEdits], so [liveRoutineNudge] updates. */
+    /** Pending unresolved manual weight decisions keyed by (planId, lifterId). */
+    private val _pendingWeightDecisions = MutableStateFlow<Map<Pair<String, String>, PendingWeightDecision>>(emptyMap())
+
+    /** Defensively resolves the active lifter id even if a host emits null for solo workouts. */
+    private fun resolveLiveLifterId(live: LiveWorkout?, s: CleanUiState = state.value): String? =
+        live?.lifterId?.takeIf { it.isNotBlank() }
+            ?: s.activeLifters.singleOrNull()?.id
+            ?: s.activeLifters.firstOrNull()?.id
+            ?: s.lifters.firstOrNull()?.id
+
+    /** Resolves the active [SetPlan] slot by planId first, falling back to exerciseId then name. */
+    private fun resolveLivePlan(live: LiveWorkout?): SetPlan? = live?.let { l ->
+        l.planId.takeIf { it.isNotBlank() }?.let { pid -> livePlans.firstOrNull { it.planId == pid } }
+            ?: l.exerciseId.takeIf { it.isNotBlank() }?.let { eid -> livePlans.firstOrNull { it.exercise.id == eid } }
+            ?: livePlans.firstOrNull { it.exercise.name == l.exerciseName }
+    }
+
+    private fun livePlanId(live: LiveWorkout?): String? = resolveLivePlan(live)?.planId
+
+    /** Effective % of 1RM for [live] and [plan], falling back to 75% when unset. */
+    private fun effectivePercentFor(live: LiveWorkout, plan: SetPlan?, livePct: Int?): Int {
+        val setIdx = (live.setNumber - 1).coerceAtLeast(0)
+        val setPct = plan?.sets?.getOrNull(setIdx)?.percent
+        return setPct?.takeIf { it in 1..100 }
+            ?: livePct?.takeIf { it in 1..100 }
+            ?: plan?.percentOfOneRepMax?.takeIf { it in 1..100 }
+            ?: WeightAdjustment.FALLBACK_PERCENT
+    }
+
     private val _editsVersion = MutableStateFlow(0)
     private fun editsChanged() { _editsVersion.update { it + 1 } }
 
     /**
-     * The load per cable of the coming set (or the set getting ready), remembered for the routine.
-     * During the rest it also goes for the later sets of this exercise (this lifter only).
+     * Adjusts the load per cable for the active/upcoming set, propagates to all remaining sets of
+     * this slot across RESTING, STARTING, COUNTDOWN, and warm-up LIFTING, and records a pending
+     * weight decision for the 4-option prompt.
      */
     fun adjustLiveWeight(perCableKg: Float) {
         viewModelScope.launch {
             val live = gateway.liveWorkout.first()
-            val ex = liveExerciseId(live)
-            val lifter = live?.lifterId
-            if (live?.phase == LivePhase.RESTING && ex != null && lifter != null && live.totalSets > 0) {
-                gateway.setUpcomingLoads(ex, mapOf(lifter to List(live.totalSets) { perCableKg }))
+            val plan = resolveLivePlan(live)
+            val planId = plan?.planId
+            val lifter = resolveLiveLifterId(live)
+            if (live?.bodyweight == true || plan?.exercise?.isBodyweight == true) return@launch
+            val currentMode = live?.mode ?: plan?.mode
+            if (currentMode == TrainingMode.ECHO) return@launch
+
+            val totalSets = (live?.totalSets?.takeIf { it > 0 } ?: plan?.sets?.size ?: 0)
+            val preWorking = live?.phase == LivePhase.RESTING ||
+                live?.phase == LivePhase.STARTING ||
+                live?.phase == LivePhase.COUNTDOWN ||
+                (live?.phase == LivePhase.LIFTING && !live.warmupDone)
+
+            if (preWorking && planId != null && lifter != null && totalSets > 0) {
+                gateway.setUpcomingLoads(planId, mapOf(lifter to List(totalSets) { perCableKg }))
             }
             gateway.adjustLiveWeight(perCableKg)
-            if (ex == null || lifter == null) return@launch
-            val e = liveEdits[ex] ?: LiveEdit()
-            liveEdits[ex] = e.copy(kgByLifter = e.kgByLifter + (lifter to perCableKg))
+
+            if (plan == null || planId == null || lifter == null || live == null) return@launch
+
+            val key = planId to lifter
+            val planned = baselinePlannedKg[key]
+                ?: plan.loads.firstOrNull { it.lifterId == lifter }?.weightPerCableKg
+                ?: 0f
+            val effPct = effectivePercentFor(live, plan, _livePercent.value)
+
+            if (WeightAdjustment.isMeaningfullyChanged(planned, perCableKg)) {
+                val e = liveEdits[planId] ?: LiveEdit()
+                liveEdits[planId] = e.copy(kgByLifter = e.kgByLifter + (lifter to perCableKg))
+                val decision = PendingWeightDecision(
+                    planId = planId,
+                    exerciseId = plan.exercise.id,
+                    exerciseName = plan.exercise.name,
+                    lifterId = lifter,
+                    plannedKg = planned,
+                    adjustedKg = perCableKg,
+                    effectivePercent = effPct,
+                    impliedOneRepMaxKg = WeightAdjustment.impliedOneRepMaxKg(perCableKg, effPct),
+                    routineId = liveRoutine?.first,
+                    routineName = liveRoutine?.second,
+                    resolved = false
+                )
+                _pendingWeightDecisions.update { it + (key to decision) }
+            } else {
+                // User stepped back to planned weight: clear pending edit & decision.
+                liveEdits[planId]?.let { e ->
+                    val nextKg = e.kgByLifter - lifter
+                    liveEdits[planId] = e.copy(kgByLifter = nextKg)
+                }
+                _pendingWeightDecisions.update { it - key }
+            }
             editsChanged()
         }
     }
 
-    /** The target reps of the coming set and the later sets of this exercise, remembered for the routine. */
     fun adjustLiveReps(reps: Int) {
         val r = reps.coerceIn(1, 50)
         gateway.adjustNextReps(r)
         viewModelScope.launch {
-            val ex = liveExerciseId(gateway.liveWorkout.first()) ?: return@launch
-            liveEdits[ex] = (liveEdits[ex] ?: LiveEdit()).copy(reps = r)
+            val planId = livePlanId(gateway.liveWorkout.first()) ?: return@launch
+            liveEdits[planId] = (liveEdits[planId] ?: LiveEdit()).copy(reps = r)
             editsChanged()
         }
     }
 
-    /** Echo exercises: their level (Hard … Epic) for the coming set; null when the coming set isn't Echo. */
+    fun completeBodyweightSet(completedReps: Int = 0) = gateway.completeBodyweightSet(completedReps)
+
+    fun pauseRestAutoAdvance(paused: Boolean) = gateway.pauseRestAutoAdvance(paused)
+
     val liveEchoLevel: StateFlow<EchoLevelChoice?> = combine(gateway.liveWorkout, _editsVersion) { live, _ ->
-        val ex = liveExerciseId(live) ?: return@combine null
-        val plan = livePlans.firstOrNull { it.exercise.id == ex } ?: return@combine null
-        // The mode can be switched for the coming set mid-workout; the host reports it.
-        if ((live?.mode ?: plan.mode) != TrainingMode.ECHO) null else liveEdits[ex]?.echoLevel ?: echoLevels[ex] ?: plan.echoLevel
+        val plan = resolveLivePlan(live) ?: return@combine null
+        if (plan.exercise.isBodyweight) return@combine null
+        if ((live?.mode ?: plan.mode) != TrainingMode.ECHO) null
+        else liveEdits[plan.planId]?.echoLevel ?: echoLevels[plan.planId] ?: plan.echoLevel
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
-    /** The mode of the coming and later sets of this exercise, e.g. Old School to Echo for a hard last set. */
     fun adjustLiveMode(mode: TrainingMode, eccentricPercent: Int) {
         viewModelScope.launch {
             val live = gateway.liveWorkout.first()
-            // Switching to Echo starts at the level this exercise had, so the gateway and the stepper agree.
+            if (live?.bodyweight == true) return@launch
+            val plan = resolveLivePlan(live)
             if (mode == TrainingMode.ECHO && live?.mode != TrainingMode.ECHO) {
-                val ex = liveExerciseId(live)
-                val level = ex?.let { liveEdits[it]?.echoLevel ?: echoLevels[it] ?: livePlans.firstOrNull { p -> p.exercise.id == it }?.echoLevel }
+                val pid = plan?.planId
+                val level = pid?.let { liveEdits[it]?.echoLevel ?: echoLevels[it] ?: plan.echoLevel }
                 gateway.adjustNextMode(mode, eccentricPercent)
                 level?.let(gateway::adjustEchoLevel)
             } else gateway.adjustNextMode(mode, eccentricPercent)
@@ -757,61 +1198,66 @@ class CleanViewModel(
         }
     }
 
-    /** The coming set only: as many reps as possible, or back to its target reps. */
     fun setLiveAmrap(amrap: Boolean) = gateway.setNextAmrap(amrap)
 
-    /** Echo levels changed during this workout (also once saved to the routine). */
     private val echoLevels = mutableMapOf<String, EchoLevelChoice>()
 
-    /** Echo: the level for the coming and later sets of this exercise, remembered for the routine. */
     fun adjustLiveEchoLevel(level: EchoLevelChoice) {
         gateway.adjustEchoLevel(level)
         viewModelScope.launch {
-            val ex = liveExerciseId(gateway.liveWorkout.first()) ?: return@launch
-            echoLevels[ex] = level
-            liveEdits[ex] = (liveEdits[ex] ?: LiveEdit()).copy(echoLevel = level)
+            val planId = livePlanId(gateway.liveWorkout.first()) ?: return@launch
+            echoLevels[planId] = level
+            liveEdits[planId] = (liveEdits[planId] ?: LiveEdit()).copy(echoLevel = level)
             editsChanged()
         }
     }
 
-    /**
-     * On the Continue screen: the routine's name when this exercise was changed by hand (weight,
-     * reps or Echo level) and the change isn't in the routine yet ("Update routine?").
-     */
+    /** On the Continue screen: routine name when this slot has unsaved manual changes. */
     val liveRoutineNudge: StateFlow<String?> = combine(gateway.liveWorkout, _editsVersion) { live, _ ->
         val routine = liveRoutine ?: return@combine null
         if (live?.phase != LivePhase.RESTING) return@combine null
-        val ex = liveExerciseId(live) ?: return@combine null
-        if (liveEdits[ex]?.isEmpty != false) null else routine.second
+        val pid = livePlanId(live) ?: return@combine null
+        if (liveEdits[pid]?.isEmpty != false) null else routine.second
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
-    /** Puts what was changed for the coming exercise into the routine now, during the workout. */
+    /** Puts manual changes for the active slot into the routine now, without altering 1RM. */
     fun saveLiveEditToRoutine() {
         viewModelScope.launch {
+            val live = gateway.liveWorkout.first()
             val routineId = liveRoutine?.first ?: return@launch
-            val ex = liveExerciseId(gateway.liveWorkout.first()) ?: return@launch
-            val edit = liveEdits.remove(ex) ?: return@launch
+            val pid = livePlanId(live) ?: return@launch
+            val lifter = resolveLiveLifterId(live)
+            val edit = liveEdits.remove(pid) ?: return@launch
+            if (lifter != null) {
+                edit.kgByLifter[lifter]?.let { kg -> baselinePlannedKg[pid to lifter] = kg }
+                _pendingWeightDecisions.update { it - (pid to lifter) }
+            }
             editsChanged()
-            updateRoutine(routineId) { applyEdits(it, mapOf(ex to edit)) }
+            updateRoutine(routineId) { applyEdits(it, mapOf(pid to edit)) }
         }
     }
 
-    /** [routine] with the reps, Echo levels and loads per lifter set by hand in [edits]. */
     private fun applyEdits(routine: Routine, edits: Map<String, LiveEdit>): Routine {
-        var perExercise = routine.perExercise
+        var items = routine.resolvedItems()
         var overrides = routine.overridesKg
-        edits.forEach { (exId, e) ->
-            val own = perExercise[exId] ?: ExerciseSettings()
-            perExercise = perExercise + (exId to own.copy(
-                reps = e.reps?.let { reps -> reps.takeIf { it != routine.reps } } ?: own.reps,
-                echoLevel = e.echoLevel ?: own.echoLevel
-            ))
-            e.kgByLifter.forEach { (lifterId, kg) -> overrides = overrides + (relatedKey(lifterId, exId) to kg) }
+        edits.forEach { (planId, e) ->
+            items = items.map { item ->
+                if (item.itemId != planId) item
+                else {
+                    val own = item.settings
+                    item.copy(
+                        settings = own.copy(
+                            reps = e.reps?.let { reps -> reps.takeIf { it != routine.reps } } ?: own.reps,
+                            echoLevel = e.echoLevel ?: own.echoLevel
+                        )
+                    )
+                }
+            }
+            e.kgByLifter.forEach { (lifterId, kg) -> overrides = overrides + (relatedKey(lifterId, planId) to kg) }
         }
-        return routine.copy(perExercise = perExercise.filterValues { !it.isDefault }, overridesKg = overrides)
+        return routine.copy(overridesKg = overrides).withItems(items, routine.supersets)
     }
 
-    /** Puts the reps and loads set by hand into the routine (reps for the exercise, loads per lifter). */
     fun saveEditsToRoutine() {
         val offer = _routineSaveOffer.value ?: return
         _routineSaveOffer.value = null
@@ -821,22 +1267,34 @@ class CleanViewModel(
     fun dismissRoutineSaveOffer() { _routineSaveOffer.value = null }
 
     init {
-        // The rest-over beep is queued with the platform when the rest starts, so it also sounds
-        // when the phone shows another app or the browser tab is hidden (the screen isn't drawn then).
+        // Queue rest-over audio keyed by monotonic restSessionId (with fallback when host emits 0).
+        // Cancel unconditionally when leaving RESTING (skip rest / stop workout), eliminating the 1.5s leak.
         viewModelScope.launch {
+            var lastSessionId = -1L
             var endsAt = 0L
             var lastLeft = 0
             gateway.liveWorkout.collect { live ->
-                val left = if (live?.phase == LivePhase.RESTING) live.restSeconds else 0
+                val phase = live?.phase
+                val left = if (phase == LivePhase.RESTING) live.restSeconds else 0
+                val sid = live?.restSessionId ?: 0L
                 val now = nowMillis()
-                if (left > 0) {
-                    // Only (re)queue when the rest starts or gets longer; ticks can lag in a hidden tab.
-                    if (endsAt == 0L || left > lastLeft) {
+                if (phase == LivePhase.RESTING && left > 0) {
+                    val isNewSession = (sid > 0L && sid != lastSessionId) ||
+                        (sid == 0L && (endsAt == 0L || left > lastLeft))
+                    if (isNewSession) {
+                        lastSessionId = sid
                         endsAt = now + left * 1000L
-                        CleanSounds.scheduleRestOver(endsAt - now)
+                        val nextLabel = live.nextName.ifBlank { live.exerciseName }
+                        CleanSounds.scheduleRestOver(endsAt - now, sid, nextLabel)
                     }
-                } else if (endsAt != 0L) {
-                    // Rest skipped or workout stopped well before the end: no beep.
+                } else if (phase != LivePhase.RESTING) {
+                    if (endsAt != 0L || lastSessionId > 0L) {
+                        CleanSounds.cancelRestOver()
+                    }
+                    endsAt = 0L
+                    lastSessionId = -1L
+                } else if (endsAt != 0L && left == 0) {
+                    // Still in RESTING at 0s (Continue screen): only cancel if skipped well before endsAt.
                     if (now < endsAt - 1_500L) CleanSounds.cancelRestOver()
                     endsAt = 0L
                 }
@@ -845,47 +1303,164 @@ class CleanViewModel(
         }
     }
 
-    // Declared here: the flow below reads it while the view model is built.
     private val _livePercent = MutableStateFlow<Int?>(null)
 
     /**
-     * While resting: the 1RM (kg per cable) that makes the coming load match the training %, when the
-     * load was set by hand away from it. Null when the load still follows the %.
+     * Active unresolved [PendingWeightDecision] for the current slot and lifter while resting
+     * (or on FINISHED if Autoplay skipped review). Null for Echo, bodyweight, or unchanged weight.
      */
-    val liveOneRepMaxUpdate: StateFlow<Float?> = combine(gateway.liveWorkout, _livePercent, state) { live, p, s ->
-        if (live == null || p == null || p <= 0 || live.phase != LivePhase.RESTING || live.loadKg <= 0f) return@combine null
-        val ex = liveExerciseId(live) ?: return@combine null
-        val lifter = live.lifterId ?: return@combine null
-        val planned = s.oneRepMax(lifter, ex)?.kg?.let { LoadCalculator.loadForPercent(it, p) }
-            ?: livePlans.firstOrNull { it.exercise.id == ex }?.loads?.firstOrNull { it.lifterId == lifter }?.weightPerCableKg
-        if (planned != null && kotlin.math.abs(live.loadKg - planned) < LoadCalculator.STEP_KG / 2) null
-        else LoadCalculator.roundToStep(live.loadKg * 100f / p).coerceIn(LoadCalculator.STEP_KG, LoadCalculator.MAX_KG)
+    val currentPendingWeightDecision: StateFlow<PendingWeightDecision?> = combine(
+        gateway.liveWorkout,
+        _pendingWeightDecisions,
+        state
+    ) { live, pending, s ->
+        if (live == null || live.bodyweight || live.mode == TrainingMode.ECHO) return@combine null
+        if (live.phase == LivePhase.RESTING) {
+            val plan = resolveLivePlan(live) ?: return@combine null
+            if (plan.exercise.isBodyweight || plan.mode == TrainingMode.ECHO) return@combine null
+            val lifter = resolveLiveLifterId(live, s) ?: return@combine null
+            pending[plan.planId to lifter]?.takeIf { !it.resolved }
+        } else if (live.phase == LivePhase.FINISHED) {
+            pending.values.firstOrNull { !it.resolved }
+        } else null
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     /**
-     * Makes the load set by hand the new 1RM basis for this exercise only: 1RM = load ÷ training %.
-     * Other exercises that share the same base 1RM keep their loads. The routine's own load for
-     * this lifter and exercise is dropped, so it follows the new 1RM from now on, and so do the
-     * coming sets of this exercise.
+     * Inline quick-action 1RM value (kg per cable) on the Rest/Continue screen.
+     * Diffs against [baselinePlannedKg] (never false-firing on routines with saved overrides)
+     * and falls back to 75% when training % is unset.
      */
+    val liveOneRepMaxUpdate: StateFlow<Float?> = combine(
+        gateway.liveWorkout,
+        _livePercent,
+        state,
+        _pendingWeightDecisions
+    ) { live, p, s, pending ->
+        if (live == null || live.phase != LivePhase.RESTING || live.loadKg <= 0f || live.bodyweight || live.mode == TrainingMode.ECHO) {
+            return@combine null
+        }
+        val plan = resolveLivePlan(live) ?: return@combine null
+        if (plan.exercise.isBodyweight || plan.mode == TrainingMode.ECHO) return@combine null
+        val lifter = resolveLiveLifterId(live, s) ?: return@combine null
+        pending[plan.planId to lifter]?.takeIf { !it.resolved }?.let { return@combine it.impliedOneRepMaxKg }
+        val baseline = baselinePlannedKg[plan.planId to lifter]
+            ?: plan.loads.firstOrNull { it.lifterId == lifter }?.weightPerCableKg
+            ?: return@combine null
+        if (!WeightAdjustment.isMeaningfullyChanged(baseline, live.loadKg)) return@combine null
+        val effPct = effectivePercentFor(live, plan, p)
+        WeightAdjustment.impliedOneRepMaxKg(live.loadKg, effPct)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    /** Effective % shown alongside the inline 1RM button (defaults to 75 when unset). */
+    val liveEffectivePercent: StateFlow<Int> = combine(gateway.liveWorkout, _livePercent) { live, p ->
+        if (live == null) p ?: WeightAdjustment.FALLBACK_PERCENT
+        else effectivePercentFor(live, resolveLivePlan(live), p)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), WeightAdjustment.FALLBACK_PERCENT)
+
+    /**
+     * Applies one of the 4 explicit weight-adjustment choices cleanly:
+     * - [WeightAdjustmentChoice.UPDATE_ONE_REP_MAX]: updates 1RM only, leaves saved Routine untouched.
+     * - [WeightAdjustmentChoice.UPDATE_ROUTINE]: saves adjusted weight to Routine, leaves 1RM untouched.
+     * - [WeightAdjustmentChoice.BOTH]: updates 1RM AND syncs Routine (clears static override when new 1RM * routine.% matches adjustedKg).
+     * - [WeightAdjustmentChoice.CONTINUE_SESSION_ONLY]: keeps adjustedKg for this session only, no persistent writes.
+     */
+    fun resolveWeightDecision(decision: PendingWeightDecision, choice: WeightAdjustmentChoice) {
+        val key = decision.planId to decision.lifterId
+        baselinePlannedKg[key] = decision.adjustedKg
+        _pendingWeightDecisions.update { it + (key to decision.copy(resolved = true)) }
+        viewModelScope.launch {
+            val plan = livePlans.firstOrNull { it.planId == decision.planId }
+            val totalSets = plan?.sets?.size ?: 0
+            if (totalSets > 0 && decision.adjustedKg > 0f) {
+                gateway.setUpcomingLoads(decision.planId, mapOf(decision.lifterId to List(totalSets) { decision.adjustedKg }))
+            }
+            when (choice) {
+                WeightAdjustmentChoice.UPDATE_ONE_REP_MAX -> {
+                    store.saveExerciseOneRepMax(decision.lifterId, decision.exerciseId, decision.impliedOneRepMaxKg)
+                    liveEdits[decision.planId]?.let { e ->
+                        liveEdits[decision.planId] = e.copy(kgByLifter = e.kgByLifter - decision.lifterId)
+                    }
+                    editsChanged()
+                }
+                WeightAdjustmentChoice.UPDATE_ROUTINE -> {
+                    val rId = decision.routineId ?: liveRoutine?.first
+                    if (rId != null) {
+                        val existingEdit = liveEdits.remove(decision.planId) ?: LiveEdit()
+                        val merged = existingEdit.copy(kgByLifter = existingEdit.kgByLifter + (decision.lifterId to decision.adjustedKg))
+                        updateRoutine(rId) { applyEdits(it, mapOf(decision.planId to merged)) }
+                        editsChanged()
+                    }
+                }
+                WeightAdjustmentChoice.BOTH -> {
+                    store.saveExerciseOneRepMax(decision.lifterId, decision.exerciseId, decision.impliedOneRepMaxKg)
+                    val rId = decision.routineId ?: liveRoutine?.first
+                    if (rId != null) {
+                        val extraEdit = liveEdits.remove(decision.planId)?.copy(kgByLifter = emptyMap())
+                        updateRoutine(rId) { r ->
+                            val afterExtra = if (extraEdit != null && !extraEdit.isEmpty) applyEdits(r, mapOf(decision.planId to extraEdit)) else r
+                            val overrideKey = relatedKey(decision.lifterId, decision.planId)
+                            val expectedAtRoutinePct = LoadCalculator.loadForPercent(decision.impliedOneRepMaxKg, afterExtra.percent)
+                            val nextOverrides = if (abs(expectedAtRoutinePct - decision.adjustedKg) < LoadCalculator.STEP_KG / 2f) {
+                                // Routine tracks the new 1RM directly — drop stale static override.
+                                afterExtra.overridesKg - overrideKey
+                            } else {
+                                // Live % differed from routine % (or sub-50% rounding) — preserve exact weight.
+                                afterExtra.overridesKg + (overrideKey to decision.adjustedKg)
+                            }
+                            afterExtra.copy(overridesKg = nextOverrides)
+                        }
+                    } else {
+                        liveEdits[decision.planId]?.let { e ->
+                            liveEdits[decision.planId] = e.copy(kgByLifter = e.kgByLifter - decision.lifterId)
+                        }
+                    }
+                    editsChanged()
+                }
+                WeightAdjustmentChoice.CONTINUE_SESSION_ONLY -> {
+                    liveEdits[decision.planId]?.let { e ->
+                        liveEdits[decision.planId] = e.copy(kgByLifter = e.kgByLifter - decision.lifterId)
+                    }
+                    editsChanged()
+                }
+            }
+        }
+    }
+
+    /** Inline quick-action "Update 1RM" button — updates 1RM only without touching the routine. */
     fun updateOneRepMaxFromLive() {
+        val existing = currentPendingWeightDecision.value
+        if (existing != null) {
+            resolveWeightDecision(existing, WeightAdjustmentChoice.UPDATE_ONE_REP_MAX)
+            return
+        }
         val kg = liveOneRepMaxUpdate.value ?: return
         viewModelScope.launch {
             val live = gateway.liveWorkout.first() ?: return@launch
-            val ex = liveExerciseId(live) ?: return@launch
-            val lifter = live.lifterId ?: return@launch
-            store.saveExerciseOneRepMax(lifter, ex, LoadCalculator.roundToStep(kg).coerceIn(LoadCalculator.STEP_KG, LoadCalculator.MAX_KG))
-            liveEdits[ex]?.let { e -> liveEdits[ex] = e.copy(kgByLifter = e.kgByLifter - lifter) }
-            editsChanged()
-            liveRoutine?.first?.let { id -> updateRoutine(id) { it.copy(overridesKg = it.overridesKg - relatedKey(lifter, ex)) } }
-            if (live.totalSets > 0 && live.loadKg > 0f) gateway.setUpcomingLoads(ex, mapOf(lifter to List(live.totalSets) { live.loadKg }))
+            val plan = resolveLivePlan(live) ?: return@launch
+            val lifter = resolveLiveLifterId(live) ?: return@launch
+            val effPct = effectivePercentFor(live, plan, _livePercent.value)
+            resolveWeightDecision(
+                PendingWeightDecision(
+                    planId = plan.planId,
+                    exerciseId = plan.exercise.id,
+                    exerciseName = plan.exercise.name,
+                    lifterId = lifter,
+                    plannedKg = baselinePlannedKg[plan.planId to lifter] ?: live.loadKg,
+                    adjustedKg = live.loadKg,
+                    effectivePercent = effPct,
+                    impliedOneRepMaxKg = kg,
+                    routineId = liveRoutine?.first,
+                    routineName = liveRoutine?.second
+                ),
+                WeightAdjustmentChoice.UPDATE_ONE_REP_MAX
+            )
         }
     }
 
     init {
-        // After a set the rest starts by itself (a 1RM attempt has no plans and handles its own end).
         viewModelScope.launch {
             gateway.liveWorkout.map { it?.phase }.distinctUntilChanged().collect { phase ->
+                if (phase != null) wasLiveActive = true
                 if (phase == LivePhase.SET_DONE && livePlans.isNotEmpty()) {
                     delay(AUTO_REST_DELAY_MS)
                     if (gateway.liveWorkout.first()?.phase == LivePhase.SET_DONE) gateway.proceedFromSummary()
@@ -898,12 +1473,20 @@ class CleanViewModel(
                     liveEdits.clear()
                     liveRoutine = null
                 }
-                if (phase == null) { liveEdits.clear(); echoLevels.clear(); liveRoutine = null; editsChanged() }
+                // Guard null cleanup with wasLiveActive so startup null emission on Web never wipes liveRoutine.
+                if (phase == null && wasLiveActive) {
+                    wasLiveActive = false
+                    liveEdits.clear()
+                    echoLevels.clear()
+                    baselinePlannedKg.clear()
+                    _pendingWeightDecisions.value = emptyMap()
+                    liveRoutine = null
+                    editsChanged()
+                }
             }
         }
     }
 
-    /** Marks the routine done and applies its progression for next time. */
     private fun finishRoutine(run: RoutineRun) {
         val now = nowMillis()
         updateRoutine(run.routineId) { r ->
@@ -912,16 +1495,11 @@ class CleanViewModel(
             val targets = keys.map { k -> run.targets[k.substringBefore('|')] ?: r.reps }
             if (Routines.earnsStep(done, now, keys.map { run.reps.getValue(it) }, run.expectedSets, targets)) {
                 val up = Routines.raise(done, 1, now)
-                // Asked about when the routine starts next: "Let's go" or "Skip this time".
                 up.copy(note = "Raised to ${up.percent}% on ${formatDate(now, "d MMM")}", raisedFrom = done.raisedFrom ?: done.percent)
             } else done
         }
     }
 
-    /**
-     * A new % moves every exercise: loads from a 1RM follow it, and loads set by hand move by
-     * the same ratio, so one tap raises (or lowers) the whole workout.
-     */
     fun setWorkoutPercent(percent: Int) = editWorkout {
         val to = percent.coerceIn(Routines.MIN_PERCENT, Routines.MAX_PERCENT)
         it.copy(percent = to, overridesKg = Routines.scaleOverrides(it.overridesKg, it.percent, to))
@@ -931,14 +1509,16 @@ class CleanViewModel(
 
     fun setWorkoutReps(reps: Int) = editWorkout { it.copy(reps = reps.coerceIn(1, 50)) }
 
-    /** Moves one lifter's load for one exercise by [steps] of [LoadCalculator.STEP_KG]. */
-    fun nudgeWorkoutLoad(lifterId: String, exercise: ExerciseCard, steps: Int) = editWorkout { w ->
-        val kg = (workoutLoad(lifterId, exercise, w) + steps * LoadCalculator.STEP_KG)
+    fun nudgeWorkoutLoad(lifterId: String, itemId: String, steps: Int) = editWorkout { w ->
+        val item = w.items.firstOrNull { it.itemId == itemId } ?: return@editWorkout w
+        if (item.exercise.isBodyweight) return@editWorkout w
+        val kg = (workoutLoad(lifterId, item, w) + steps * LoadCalculator.STEP_KG)
             .coerceIn(LoadCalculator.STEP_KG, LoadCalculator.MAX_KG)
-        w.copy(overridesKg = w.overridesKg + (relatedKey(lifterId, exercise.id) to kg))
+        w.copy(overridesKg = w.overridesKg + (relatedKey(lifterId, itemId) to kg))
     }
 
     private fun prepareWorkoutExercise(exercise: ExerciseCard) {
+        if (exercise.isBodyweight) return
         requestEstimates(exercise)
         viewModelScope.launch {
             val last = state.value.activeLifters.mapNotNull { l ->
@@ -948,66 +1528,84 @@ class CleanViewModel(
         }
     }
 
-    /** A lifter's load in the workout: % of their 1RM, else what they used last time. */
-    fun workoutLoad(lifterId: String, exercise: ExerciseCard, w: BuiltWorkout): Float {
-        w.overridesKg[relatedKey(lifterId, exercise.id)]?.let { return it }
-        val orm = state.value.oneRepMax(lifterId, exercise.id)
+    fun workoutLoad(lifterId: String, item: BuiltItem, w: BuiltWorkout): Float {
+        if (item.exercise.isBodyweight) return 0f
+        w.overridesKg[relatedKey(lifterId, item.itemId)]?.let { return it }
+        val orm = state.value.oneRepMax(lifterId, item.exercise.id)
         return if (orm != null) LoadCalculator.loadForPercent(orm.kg, w.percent)
-        else w.lastUsedKg[relatedKey(lifterId, exercise.id)] ?: DEFAULT_LOAD_KG
+        else w.lastUsedKg[relatedKey(lifterId, item.exercise.id)] ?: DEFAULT_LOAD_KG
     }
 
-    /**
-     * The routine's automatic raise still waiting for the lifter's OK: (from %, to %), or null.
-     * Shown as a popup when the routine starts.
-     */
     fun pendingRaise(w: BuiltWorkout): Pair<Int, Int>? {
         val r = routines.value.firstOrNull { it.id == w.routineId } ?: return null
         val from = r.raisedFrom ?: return null
         return (from to w.percent).takeIf { from < w.percent }
     }
 
-    /**
-     * Starts the workout. With [skipRaise] a pending automatic raise is left out for this session
-     * only: the loads go back to the % before it, while the routine keeps its new % and schedule
-     * (and asks again next time). Starting without it accepts the raise.
-     */
     fun startBuiltWorkout(skipRaise: Boolean = false, onStarted: () -> Unit) {
         val built = _workout.value ?: return
+        if (built.items.any { it.isMissing }) {
+            _workout.update { it?.copy(error = "Swap or remove deleted custom exercises before starting.") }
+            return
+        }
         val raise = pendingRaise(built)
         val w = if (raise != null && skipRaise) {
             built.copy(percent = raise.first, overridesKg = Routines.scaleOverrides(built.overridesKg, built.percent, raise.first))
         } else built
         if (raise != null && !skipRaise) built.routineId?.let { id -> updateRoutine(id) { it.copy(raisedFrom = null) } }
         val lifters = state.value.activeLifters
-        if (lifters.isEmpty() || w.exercises.isEmpty()) {
+        if (lifters.isEmpty() || w.items.isEmpty()) {
             _workout.update { it?.copy(error = if (lifters.isEmpty()) "Choose who's training first." else "Add an exercise first.") }
             return
         }
-        val plans = w.exercises.map { ex ->
-            val sets = List(w.setsFor(ex.id)) { SetSpec(kind = if (w.amrapFor(ex.id)) SetKind.AMRAP else SetKind.REPS, reps = w.repsFor(ex.id), restSeconds = defaultRest) }
-            val own = w.perExercise[ex.id]
+        val plans = w.items.map { item ->
+            val ex = item.exercise
+            val bw = ex.isBodyweight
+            val own = item.settings
+            val setCount = w.setsFor(item)
+            val sets = List(setCount) {
+                SetSpec(
+                    kind = if (!bw && w.amrapFor(item)) SetKind.AMRAP else if (bw && w.amrapFor(item) && own.durationSeconds == null) SetKind.AMRAP else SetKind.REPS,
+                    reps = w.repsFor(item),
+                    restSeconds = defaultRest
+                )
+            }
+            val ssCfg = item.supersetGroupId?.let { w.supersets[it] }
             SetPlan(
                 exercise = ex,
-                mode = w.modeFor(ex.id),
-                percentOfOneRepMax = w.percent,
+                mode = if (bw) TrainingMode.OLD_SCHOOL else w.modeFor(item),
+                percentOfOneRepMax = if (bw) 0 else w.percent,
                 sets = sets,
-                loads = lifters.map { l -> LifterLoad(l.id, List(sets.size) { workoutLoad(l.id, ex, w) }) },
-                cableConfig = if (ex.cableConfig == "SINGLE") "SINGLE" else "DOUBLE",
-                eccentricLoadPercent = own?.eccentricPercent ?: 100,
-                echoLevel = own?.echoLevel ?: EchoLevelChoice.HARDER
+                loads = lifters.map { l -> LifterLoad(l.id, List(sets.size) { workoutLoad(l.id, item, w) }) },
+                cableConfig = if (bw) "DOUBLE" else if (ex.cableConfig == "SINGLE") "SINGLE" else "DOUBLE",
+                durationSeconds = own.durationSeconds,
+                eccentricLoadPercent = own.eccentricPercent ?: 100,
+                echoLevel = own.echoLevel ?: EchoLevelChoice.HARDER,
+                planId = item.itemId,
+                supersetGroupId = item.supersetGroupId,
+                supersetTransitionRestSeconds = ssCfg?.transitionRestSeconds ?: SupersetConfig.DEFAULT_TRANSITION_REST,
+                supersetRoundRestSeconds = ssCfg?.roundRestSeconds
             )
         }
+        val schedule = WorkoutSchedule.build(plans)
         _workout.update { it?.copy(isStarting = true, error = null) }
-        gateway.startWorkout(
+        gateway.startScheduledWorkout(
             name = w.title,
-            plans = plans,
+            schedule = schedule,
             onStarted = {
                 _workout.update { it?.copy(isStarting = false) }
+                // Timed sets have target 0 so they never fail Progression.ALL_REPS.
+                val repSetsTotal = w.items.filter { w.durationFor(it) == null }.sumOf { w.setsFor(it) } * lifters.size
                 routineRun = w.routineId?.let { id ->
-                    RoutineRun(id, w.totalSets * lifters.size, w.exercises.associate { it.name to w.repsFor(it.id) })
+                    RoutineRun(
+                        routineId = id,
+                        expectedSets = repSetsTotal,
+                        targets = w.items.associate { item ->
+                            item.itemId to if (w.durationFor(item) != null) 0 else w.repsFor(item)
+                        }
+                    )
                 }
-                startedLive(plans)
-                liveRoutine = w.routineId?.let { id -> id to w.title }
+                startedLive(plans, routine = w.routineId?.let { id -> id to w.title })
                 onStarted()
             },
             onFailed = { msg -> _workout.update { it?.copy(isStarting = false, error = msg) } }
@@ -1019,13 +1617,8 @@ class CleanViewModel(
     private val _test = MutableStateFlow<TestState?>(null)
     val test: StateFlow<TestState?> = _test.asStateFlow()
 
-    /** Who was training before the test, restored when it closes (attempts are taken solo). */
     private var liftersBeforeTest: List<String>? = null
 
-    /**
-     * Opens the test for [lifterId] (default: first active lifter) on [exerciseIds]
-     * (default: the anchor lifts, starting at the first one without a tested 1RM).
-     */
     fun openTest(lifterId: String? = null, exerciseIds: List<String>? = null) {
         val s = state.value
         val lifter = lifterId ?: s.activeLifters.firstOrNull()?.id ?: s.lifters.firstOrNull()?.id ?: return
@@ -1053,7 +1646,6 @@ class CleanViewModel(
     fun testRecord(outcome: AttemptOutcome) {
         val t = _test.value ?: return
         viewModelScope.launch {
-            // The measured peak of the set just lifted on the trainer, if it was lifted there.
             val measured = if (t.liftStartedAt == 0L) null else gateway.history.first()
                 .filter { it.lifterId == t.lifterId && it.exerciseId == t.exerciseId && it.timestamp >= t.liftStartedAt }
                 .mapNotNull { it.topKgPerCable }
@@ -1066,7 +1658,6 @@ class CleanViewModel(
         val attempts = it.attempts + Attempt(it.kg, outcome, measuredKg)
         val fromKnown = it.startReason == OneRepMaxTest.StartReason.KNOWN_ONE_REP_MAX
         if (outcome == AttemptOutcome.MISSED) {
-            // After a miss with nothing made, suggest a lighter retry.
             val nextKg = if (OneRepMaxTest.best(attempts) == null) OneRepMaxTest.next(it.kg, outcome, fromKnown) else it.kg
             it.copy(attempts = attempts, kg = nextKg, phase = TestPhase.RESULT, restEndsAt = 0L, liftStartedAt = 0L)
         } else {
@@ -1074,12 +1665,10 @@ class CleanViewModel(
         }
     }
 
-    /** One more attempt, at [kg] (the midpoint) or at the suggested lighter weight. */
     fun testTryAgain(kg: Float? = null) = updateTest {
         it.copy(kg = kg ?: it.kg, phase = TestPhase.ATTEMPT, restEndsAt = restEnd())
     }
 
-    /** Loads the current attempt on the trainer; [onStarted] shows the lifting screen. */
     fun testLiftOnTrainer(onStarted: () -> Unit) {
         val t = _test.value ?: return
         val exercise = state.value.exercises.firstOrNull { it.id == t.exerciseId } ?: return
@@ -1088,14 +1677,13 @@ class CleanViewModel(
             t.lifterId, exercise, t.kg,
             onStarted = {
                 updateTest { it.copy(isStarting = false) }
-                startedLive(emptyList())
+                startedLive(emptyList(), routine = null)
                 onStarted()
             },
             onFailed = { msg -> updateTest { it.copy(isStarting = false, error = msg) } }
         )
     }
 
-    /** Saves the 1RM estimated from the best made 3-rep set (its measured peak). Returns true when the test is finished. */
     fun testSave(): Boolean {
         val t = _test.value ?: return true
         val best = t.best ?: return testSkip()
@@ -1105,7 +1693,6 @@ class CleanViewModel(
         return advanceTest()
     }
 
-    /** Moves on without saving. Returns true when the test is finished. */
     fun testSkip(): Boolean = advanceTest()
 
     fun closeTest() {
@@ -1126,7 +1713,8 @@ class CleanViewModel(
         val default = gateway.oneRepMaxTestExercises.firstOrNull { it.exerciseId == exId }?.defaultStartKg ?: DEFAULT_LOAD_KG
         val start = OneRepMaxTest.start(state.value.oneRepMax(lifterId, exId), default)
         viewModelScope.launch {
-            val guide = runCatching { gateway.exerciseGuide(exId) }.getOrNull()?.respectVideoSetting()
+            val ex = state.value.exercises.firstOrNull { it.id == exId }
+            val guide = if (ex != null) guideFor(ex) else runCatching { gateway.exerciseGuide(exId) }.getOrNull()?.respectVideoSetting()
             _test.update { if (it?.exerciseId == exId) it.copy(guide = guide) else it }
         }
         return TestState(lifterId, ids, index, TestPhase.INTRO, start.kg, start.reason)
@@ -1140,10 +1728,8 @@ class CleanViewModel(
 
     fun switchToClassic() = gateway.switchToClassicUi()
 
-    /** Sets [lifterId]'s 1RM for [exerciseId] by hand (kg per cable); null or 0 clears it. */
     fun setManualOneRepMax(lifterId: String, exerciseId: String, kg: Float?) {
         viewModelScope.launch {
-            // A 1RM set here replaces an "Update 1RM" made for this exercise during a workout.
             store.saveExerciseOneRepMax(lifterId, exerciseId, null)
             if (kg == null || kg <= 0f) store.clearOneRepMax(lifterId, exerciseId)
             else store.saveOneRepMax(
@@ -1155,37 +1741,52 @@ class CleanViewModel(
 
     // ---- Training % during the workout ----
 
-    /** % of 1RM of the running workout; null when none was started from here (or for a 1RM attempt). */
     val livePercent: StateFlow<Int?> = _livePercent.asStateFlow()
 
-    private fun startedLive(plans: List<SetPlan>) {
+    private fun startedLive(plans: List<SetPlan>, routine: Pair<String, String>?) {
+        wasLiveActive = false
         livePlans = plans
         liveEdits.clear()
         echoLevels.clear()
-        editsChanged()
-        liveRoutine = null
+        baselinePlannedKg.clear()
+        plans.forEach { plan ->
+            if (!plan.exercise.isBodyweight) {
+                plan.loads.forEach { load ->
+                    baselinePlannedKg[plan.planId to load.lifterId] = load.weightPerCableKg
+                }
+            }
+        }
+        _pendingWeightDecisions.value = emptyMap()
+        liveRoutine = routine
         _routineSaveOffer.value = null
-        _livePercent.value = plans.firstOrNull()?.percentOfOneRepMax
+        _livePercent.value = plans.firstOrNull { !it.exercise.isBodyweight }?.percentOfOneRepMax?.takeIf { it > 0 }
+        editsChanged()
     }
 
     /**
-     * Changes the training % for the rest of the workout: every lifter's coming sets get that
-     * % of their 1RM. Lifters without a 1RM keep their load scaled by the same ratio.
+     * Changes the training % for the rest of the workout: skips bodyweight plans (never clamping
+     * 0f up to 0.5 kg), keys upcoming loads by slot planId, updates baselines, and clears stale
+     * manual weight edits so no false-positive routine nudge lingers.
      */
     fun setLivePercent(percent: Int) {
         val p = percent.coerceIn(30, 100)
         if (livePlans.isEmpty()) return
         _livePercent.value = p
         livePlans.forEach { plan ->
+            if (plan.exercise.isBodyweight) return@forEach
             val loads = plan.loads.associate { load ->
                 val orm = state.value.oneRepMax(load.lifterId, plan.exercise.id)
                 val kg = if (orm != null) LoadCalculator.loadForPercent(orm.kg, p)
                 else LoadCalculator.roundToStep(load.weightPerCableKg * p / plan.percentOfOneRepMax.coerceAtLeast(1))
                     .coerceIn(LoadCalculator.STEP_KG, LoadCalculator.MAX_KG)
+                baselinePlannedKg[plan.planId to load.lifterId] = kg
                 load.lifterId to List(plan.sets.size) { kg }
             }
-            gateway.setUpcomingLoads(plan.exercise.id, loads)
+            gateway.setUpcomingLoads(plan.planId, loads)
+            liveEdits[plan.planId]?.let { e -> liveEdits[plan.planId] = e.copy(kgByLifter = emptyMap()) }
         }
+        _pendingWeightDecisions.value = emptyMap()
+        editsChanged()
     }
 
     // ---- Accounts ----
@@ -1200,7 +1801,6 @@ class CleanViewModel(
     private val session = MutableStateFlow(Session())
     private val sessionRestored = MutableStateFlow(false)
 
-    /** Accounts, PINs and tours; null until storage has been read. */
     val account: StateFlow<AccountState?> = combine(
         gateway.lifters,
         store.onboarded,
@@ -1219,13 +1819,11 @@ class CleanViewModel(
         )
     }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
-    /** History without the workouts of PIN-protected profiles that aren't unlocked. */
     val visibleHistory: StateFlow<List<HistoryEntry>> = combine(history, account) { entries, a ->
         if (a == null) emptyList() else entries.filter { a.canSee(it.lifterId) }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     init {
-        // Open as whoever used the app last, unless their account has a PIN.
         viewModelScope.launch {
             val last = store.lastAccount.first()
             val pins = store.pinHashes.first()
@@ -1236,14 +1834,8 @@ class CleanViewModel(
         }
     }
 
-    /** True when [lifterId] has a PIN that hasn't been typed on this phone since the app opened. */
     fun needsPin(lifterId: String): Boolean = account.value?.needsPin(lifterId) ?: false
 
-    /**
-     * Checks [pin] for [lifterId]. Right: the profile is unlocked until the app closes or
-     * someone switches account, then [onOk] runs. Wrong: [onWrong] gets the seconds to wait
-     * before the next try (0 for the first few).
-     */
     fun checkPin(lifterId: String, pin: String, onOk: () -> Unit, onWrong: (waitSeconds: Int) -> Unit) {
         val waitMs = session.value.lockedUntil - nowMillis()
         if (waitMs > 0) {
@@ -1267,13 +1859,11 @@ class CleanViewModel(
         }
     }
 
-    /** Signs in as [lifterId]. Callers check the PIN first. */
     fun signIn(lifterId: String) {
         session.update { it.copy(signedIn = lifterId, unlocked = it.unlocked + lifterId) }
         viewModelScope.launch { store.setLastAccount(lifterId) }
     }
 
-    /** Locks the app: back to the account picker, and every PIN-protected profile hidden again. */
     fun signOut() {
         session.update { Session(wrongTries = it.wrongTries, lockedUntil = it.lockedUntil) }
     }
@@ -1291,7 +1881,6 @@ class CleanViewModel(
         viewModelScope.launch { store.setPinHash(lifterId, null) }
     }
 
-    /** Adds a profile and hands back its id once it exists. */
     fun createAccount(name: String, colorArgb: Int, onCreated: (String) -> Unit) {
         if (name.isBlank()) return
         viewModelScope.launch {
@@ -1304,14 +1893,12 @@ class CleanViewModel(
         }
     }
 
-    /** Ends onboarding signed in as [lifterId], who trains solo to start with. */
     fun finishOnboarding(lifterId: String) {
         signIn(lifterId)
         gateway.setActiveLifters(listOf(lifterId))
         viewModelScope.launch { store.setOnboarded(true) }
     }
 
-    /** Records that [lifterId] finished ([done]) or skipped the app tour. */
     fun setTourStatus(lifterId: String, done: Boolean) {
         viewModelScope.launch { store.setTourStatus(lifterId, TourStatus.encode(done, nowMillis())) }
     }
@@ -1322,7 +1909,6 @@ class CleanViewModel(
         const val MAX_LIFTERS = 4
         private const val DEFAULT_LOAD_KG = 10f
         private const val KEY_SEP = "::"
-        /** How long "set done" shows before the rest starts by itself. */
         private const val AUTO_REST_DELAY_MS = 1500L
 
         fun factory(gateway: TrainerGateway, store: CleanUiStore): ViewModelProvider.Factory =

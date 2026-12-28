@@ -155,7 +155,10 @@ fun HistoryScreen(
                                 buildString {
                                     append(l?.name ?: "Removed profile")
                                     append(" · ${list.sumOf { it.sets }} sets · ${list.sumOf { it.reps }} reps")
-                                    if (top == null) append(" · adaptive load")
+                                    if (top == null) {
+                                        val isBw = list.all { it.mode.equals("Bodyweight", ignoreCase = true) }
+                                        append(if (isBw) " · bodyweight" else " · adaptive load")
+                                    }
                                     if (maxHr != null) append(" · ♥ max $maxHr")
                                 },
                                 style = MaterialTheme.typography.bodySmall

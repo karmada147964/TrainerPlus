@@ -31,9 +31,11 @@ data class ExerciseCard(
     /** Muscles it works, as shown and searched ("Forearms", "Upper back"). */
     val muscles: List<String> = emptyList(),
     /** One or two lines on what it is, shown in the library and searched. */
-    val description: String = ""
+    val description: String = "",
+    /** True only for user-created exercises stored in CleanUiStore; built-in exercises remain read-only. */
+    val isCustom: Boolean = false
 ) {
-    /** No cable load: the classic app runs these as timed sets only. */
+    /** No cable load: runs without Vitruvian resistance (rep-based or timed). */
     val isBodyweight: Boolean get() = equipment.isBlank() || equipment.equals("bodyweight", ignoreCase = true)
 }
 
@@ -123,7 +125,15 @@ data class SetPlan(
     val eccentricLoadPercent: Int = 100,
     val echoLevel: EchoLevelChoice = EchoLevelChoice.HARDER,
     /** Kilograms added (or removed when negative) per rep. */
-    val progressionKg: Float = 0f
+    val progressionKg: Float = 0f,
+    /** Unique slot ID in the workout (equals RoutineItem.itemId, or exercise.id for single exercises). */
+    val planId: String = exercise.id,
+    /** Non-null when this plan belongs to a contiguous superset group. */
+    val supersetGroupId: String? = null,
+    /** Rest (0..60s) between exercises inside this superset round. */
+    val supersetTransitionRestSeconds: Int = 15,
+    /** Rest (0..600s) after finishing a full round of this superset; null = use set rest. */
+    val supersetRoundRestSeconds: Int? = null
 )
 
 /** One exercise of the 1RM test, with a safe first attempt for lifters who have no 1RM yet. */
@@ -246,7 +256,7 @@ data class LiveWorkout(
     val doneReps: Int = 0,
     val peakPower: Float = 0f,
     val avgPower: Float = 0f,
-    /** True for a bodyweight exercise, which only the classic screen times. */
+    /** True for a bodyweight exercise (runs load-free in Clean UI). */
     val bodyweight: Boolean = false,
     /** AMRAP / Just Lift: seconds until the set stops by itself (failure or handles down); null when not counting. */
     val autoStopSeconds: Int? = null,
@@ -257,5 +267,21 @@ data class LiveWorkout(
     /** True when the set shown runs as many reps as possible. */
     val amrap: Boolean = false,
     /** Echo: how hard the trainer pulls on the way down, in %. */
-    val eccentricPercent: Int = 100
+    val eccentricPercent: Int = 100,
+    /** True when the current set runs on a countdown timer rather than reps. */
+    val isTimed: Boolean = false,
+    /** Remaining seconds on an active timed set; null when not timed. */
+    val timerRemainingSeconds: Int? = null,
+    /** Total configured seconds for an active timed set; null when not timed. */
+    val timerTotalSeconds: Int? = null,
+    /** Unique slot ID (SetPlan.planId) of the active or upcoming set. */
+    val planId: String = "",
+    /** Exercise library or custom ID of the active or upcoming set. */
+    val exerciseId: String = "",
+    /** Non-null when inside a superset, e.g. "Superset · Round 1/3 · 2/2". */
+    val supersetLabel: String? = null,
+    /** True when the active rest is a short intra-round superset transition rest. */
+    val isTransitionRest: Boolean = false,
+    /** Monotonic token bumped each time a new rest starts/restarts (drives rest audio scheduling). */
+    val restSessionId: Long = 0L
 )

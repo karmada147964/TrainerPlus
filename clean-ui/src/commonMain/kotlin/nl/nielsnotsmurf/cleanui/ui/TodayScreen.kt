@@ -86,8 +86,7 @@ fun TodayScreen(
     onRowShown: (ExerciseCard) -> Unit,
     onDisconnect: () -> Unit = {},
     onConnect: () -> Unit = {},
-    onSimulate: (() -> Unit)? = null,
-    onStoreMove: () -> Unit = {}
+    onSimulate: (() -> Unit)? = null
 ) {
     val active = state.activeLifters.map { it.id }.toSet()
     // Ticks so the session ends on its own five hours after the last set.
@@ -99,10 +98,11 @@ fun TodayScreen(
         }
     }
     val session = remember(history, now) { TrainingStats.currentSession(history, now) }
-    val standing = remember(state.oneRepMaxes, active) {
-        TrainingStats.longestStanding(state.oneRepMaxes, state.activeLifters.map { it.id })
-    }
     val exercisesById = remember(state.exercises) { state.exercises.associateBy { it.id } }
+    val standing = remember(state.oneRepMaxes, active, exercisesById) {
+        val validOneRepMaxes = state.oneRepMaxes.mapValues { (_, byEx) -> byEx.filterKeys { it in exercisesById } }
+        TrainingStats.longestStanding(validOneRepMaxes, state.activeLifters.map { it.id })
+    }
     val liftersById = remember(state.lifters) { state.lifters.associateBy { it.id } }
     val timeFormat = remember { DateFormatter("HH:mm") }
     val dayFormat = remember { DateFormatter("EEEE d MMMM") }
@@ -131,8 +131,6 @@ fun TodayScreen(
                 }
             }
         }
-
-        Distribution.storeMove?.let { move -> item { StoreMoveCard(move, onStoreMove) } }
 
         item { TreckPromo() }
 

@@ -15,7 +15,7 @@ import sys
 import urllib.error
 import urllib.request
 
-PACKAGE = "nl.nielsnotsmurf.cable"
+PACKAGE = os.environ.get("APP_ID") or "nl.nielsnotsmurf.cable"
 TRACK = "internal"
 HOST = "https://androidpublisher.googleapis.com"
 BASE = f"/androidpublisher/v3/applications/{PACKAGE}/edits"

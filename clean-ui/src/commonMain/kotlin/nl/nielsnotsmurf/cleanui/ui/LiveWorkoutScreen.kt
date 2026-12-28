@@ -69,7 +69,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import nl.nielsnotsmurf.cleanui.logic.LoadCalculator
+import nl.nielsnotsmurf.cleanui.logic.PendingWeightDecision
 import nl.nielsnotsmurf.cleanui.logic.TrainingStats
+import nl.nielsnotsmurf.cleanui.logic.WeightAdjustment
+import nl.nielsnotsmurf.cleanui.logic.WeightAdjustmentChoice
 import nl.nielsnotsmurf.cleanui.model.ExerciseGuide
 import nl.nielsnotsmurf.cleanui.model.HistoryEntry
 import nl.nielsnotsmurf.cleanui.model.LivePhase
@@ -97,8 +100,8 @@ private const val DAY_MS = 24 * 60 * 60 * 1000L
 private fun LiveWorkout.isGettingReady(): Boolean =
     phase == LivePhase.STARTING || phase == LivePhase.COUNTDOWN || (phase == LivePhase.LIFTING && !warmupDone)
 
-/** True when the Clean lifting screen can show [live]; anything else goes to the classic screen. */
-fun LiveWorkout?.isCleanReady(): Boolean = this != null && phase != LivePhase.OTHER && !bodyweight
+/** True when the Clean lifting screen can show [live]; bodyweight exercises now run cleanly here too. */
+fun LiveWorkout?.isCleanReady(): Boolean = this != null && phase != LivePhase.OTHER
 
 /**
  * The Clean lifting screen: one big rep count, the load, where the handles are and how this
@@ -155,10 +158,47 @@ fun LiveWorkoutScreen(
     onSaveToRoutine: () -> Unit = {},
     onDismissSaveToRoutine: () -> Unit = {},
     /** Back to the app while the workout keeps going; it's picked up again from the bar at the bottom. */
-    onLeave: () -> Unit = onDone
+    onLeave: () -> Unit = onDone,
+    /** Completes the active bodyweight set (with logged completed reps, or 0 for timed). */
+    onCompleteBodyweight: (completedReps: Int) -> Unit = {},
+    /** Unresolved manual weight change awaiting the 4-option prompt. */
+    pendingWeightDecision: PendingWeightDecision? = null,
+    onResolveWeightDecision: (PendingWeightDecision, WeightAdjustmentChoice) -> Unit = { _, _ -> },
+    /** Pauses rest autoplay countdown while the weight-change prompt is open. */
+    onPauseRestAutoAdvance: (Boolean) -> Unit = {},
+    /** Effective % of 1RM (falling back to 75%) shown on the inline 1RM button. */
+    effectivePercent: Int = WeightAdjustment.FALLBACK_PERCENT
 ) {
     val fmt = { kg: Float -> LoadCalculator.format(kg, unit) }
     var confirmStop by remember { mutableStateOf(false) }
+    var weightDialogDecision by remember { mutableStateOf<PendingWeightDecision?>(null) }
+    var afterWeightDialogAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var bwCompletedReps by remember(live.planId, live.setNumber, live.targetReps) {
+        mutableIntStateOf(live.targetReps ?: 10)
+    }
+
+    LaunchedEffect(live.phase) {
+        if (weightDialogDecision != null && live.phase != LivePhase.RESTING && live.phase != LivePhase.FINISHED) {
+            weightDialogDecision = null
+            afterWeightDialogAction = null
+            onPauseRestAutoAdvance(false)
+        }
+    }
+
+    fun openWeightDialog(decision: PendingWeightDecision, after: (() -> Unit)? = null) {
+        onPauseRestAutoAdvance(true)
+        weightDialogDecision = decision
+        afterWeightDialogAction = after
+    }
+
+    fun proceedFromRest() {
+        val decision = pendingWeightDecision?.takeIf { !it.resolved }
+        if (!attemptMode && !live.bodyweight && live.mode != TrainingMode.ECHO && decision != null) {
+            openWeightDialog(decision, after = onSkipRest)
+        } else {
+            onSkipRest()
+        }
+    }
     val busy = live.phase in setOf(LivePhase.STARTING, LivePhase.COUNTDOWN, LivePhase.LIFTING, LivePhase.RESTING) ||
         (live.phase == LivePhase.SET_DONE && !attemptMode)
     // Back leaves the workout running (pick it up from home); ✕ asks whether to end it.
@@ -230,14 +270,24 @@ fun LiveWorkoutScreen(
             Box(Modifier.fillMaxSize().padding(horizontal = 20.dp), contentAlignment = Alignment.Center) {
                 when (phase) {
                     LivePhase.STARTING -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Waiting("Getting the trainer ready")
-                        TrainerSearchHint(connection, waiting = true, modifier = Modifier.padding(top = 16.dp))
-                        if (connection !is TrainerConnection.Connected) {
-                            Box(Modifier.padding(top = 16.dp)) { ConnectionPill(connection, onConnect = onConnect, onSimulate = onSimulate) }
+                        Waiting(if (live.bodyweight) "Getting ready" else "Getting the trainer ready")
+                        if (!live.bodyweight) {
+                            TrainerSearchHint(connection, waiting = true, modifier = Modifier.padding(top = 16.dp))
+                            if (connection !is TrainerConnection.Connected) {
+                                Box(Modifier.padding(top = 16.dp)) { ConnectionPill(connection, onConnect = onConnect, onSimulate = onSimulate) }
+                            }
                         }
                     }
                     LivePhase.COUNTDOWN -> BigNumber(live.countdown.toString(), "Get set")
-                    LivePhase.LIFTING -> Lifting(live, fmt, history, cables)
+                    LivePhase.LIFTING -> if (live.bodyweight) {
+                        BodyweightLifting(
+                            live = live,
+                            completedReps = bwCompletedReps,
+                            onCompletedRepsChange = { bwCompletedReps = it }
+                        )
+                    } else {
+                        Lifting(live, fmt, history, cables)
+                    }
                     LivePhase.RESTING -> Box(
                         // Swipe left or right for the next or previous exercise, as with the buttons.
                         Modifier.fillMaxSize().then(if (attemptMode) Modifier else Modifier.swipeExercises(onMoveExercise)),
@@ -264,7 +314,7 @@ fun LiveWorkoutScreen(
                             GhostButton("Exercise ›", onClick = { onMoveExercise(1) }, modifier = Modifier.weight(1f))
                         }
                     }
-                    if (!attemptMode && connection !is TrainerConnection.Connected) {
+                    if (!attemptMode && !live.bodyweight && connection !is TrainerConnection.Connected) {
                         // The trainer went to sleep or out of reach: connect again and carry on at this set.
                         Text(
                             if (connection == TrainerConnection.Connecting) "Connecting to your Vitruvian…"
@@ -273,27 +323,56 @@ fun LiveWorkoutScreen(
                         )
                         if (connection == TrainerConnection.Connecting) GhostButton("Connecting…", onClick = {})
                         else PrimaryButton("Connect trainer", onClick = onConnect, accent = true)
-                    } else if (live.restSeconds > 0) PrimaryButton("Skip rest", onClick = onSkipRest)
-                    else PrimaryButton("Continue", onClick = onSkipRest, accent = true)
+                    } else if (live.restSeconds > 0) PrimaryButton("Skip rest", onClick = ::proceedFromRest)
+                    else PrimaryButton("Continue", onClick = ::proceedFromRest, accent = true)
                 }
                 LivePhase.SET_DONE -> if (!attemptMode) PrimaryButton("Continue", onClick = onContinue, accent = true)
                 LivePhase.FINISHED -> if (!attemptMode) {
+                    val pendingFin = pendingWeightDecision?.takeIf { !it.resolved }
+                    if (pendingFin != null) {
+                        GhostButton(
+                            "Review weight change (${pendingFin.exerciseName})",
+                            onClick = { openWeightDialog(pendingFin, after = null) }
+                        )
+                    }
                     if (!live.isLastExercise) GhostButton("Next exercise", onClick = onNextExercise)
                     PrimaryButton("Done", onClick = onDone, accent = true)
                 }
                 // Stopping short (6 of 8 reps) still counts the set and moves on to the next one.
-                LivePhase.LIFTING -> if (attemptMode) GhostButton("End set", onClick = { confirmStop = true })
-                    else Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                LivePhase.LIFTING -> when {
+                    live.bodyweight && live.isTimed -> PrimaryButton(
+                        "Finish early",
+                        onClick = { onCompleteBodyweight(0) },
+                        accent = true
+                    )
+                    live.bodyweight -> PrimaryButton(
+                        "Done",
+                        onClick = { onCompleteBodyweight(bwCompletedReps) },
+                        accent = true
+                    )
+                    attemptMode -> GhostButton("End set", onClick = { confirmStop = true })
+                    else -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         // Range of motion set wrong: the set starts over with fresh warm-up reps.
                         GhostButton("Reset ROM", onClick = onRestartSet, modifier = Modifier.weight(1f))
                         GhostButton("End set here", onClick = onFinishSet, modifier = Modifier.weight(1f))
                     }
+                }
                 LivePhase.COUNTDOWN -> GhostButton("End set", onClick = { confirmStop = true })
                 else -> Unit
             }
             // The coming set is set up on the Continue screen (or during the rest with autoplay on).
             val settingUp = !attemptMode && live.phase == LivePhase.RESTING && (live.restSeconds == 0 || !holdAfterRest)
-            if (settingUp) {
+            if (settingUp && live.bodyweight) {
+                if (!live.isTimed) {
+                    live.targetReps?.let { reps ->
+                        Stepper(
+                            "Reps", reps.toString(),
+                            onMinus = { onAdjustReps((reps - 1).coerceAtLeast(1)) },
+                            onPlus = { onAdjustReps((reps + 1).coerceAtMost(50)) }
+                        )
+                    }
+                }
+            } else if (settingUp) {
                 val step = if (unit == WeightUnit.LB) 0.45359f else 0.5f
                 // Mode and AMRAP of the coming set, e.g. Echo and as many reps as possible for a hard last set.
                 live.mode?.let { mode ->
@@ -342,14 +421,22 @@ fun LiveWorkoutScreen(
                     )
                 }
                 if (percent != null && echoLevel == null) PercentSlider(percent, onPercent)
-                if (percent != null && echoLevel == null && oneRepMaxUpdate != null) {
-                    GhostButton("Update 1RM for this exercise to ${fmt(oneRepMaxUpdate)} (weight ÷ $percent%)", onClick = onUpdateOneRepMax)
+                if (echoLevel == null && oneRepMaxUpdate != null) {
+                    val pctLabel = percent ?: effectivePercent
+                    GhostButton("Update 1RM for this exercise to ${fmt(oneRepMaxUpdate)} (weight ÷ $pctLabel%)", onClick = onUpdateOneRepMax)
                 }
                 if (routineNudge != null) {
                     GhostButton("You changed this exercise. Update \"$routineNudge\" too?", onClick = onUpdateRoutine)
                 }
+                val pendingRest = pendingWeightDecision?.takeIf { !it.resolved }
+                if (!holdAfterRest && echoLevel == null && pendingRest != null) {
+                    GhostButton(
+                        "Update 1RM or routine for ${fmt(pendingRest.adjustedKg)}…",
+                        onClick = { openWeightDialog(pendingRest, after = null) }
+                    )
+                }
             }
-            if (live.isGettingReady() && !attemptMode && echoLevel == null) {
+            if (live.isGettingReady() && !attemptMode && echoLevel == null && !live.bodyweight) {
                 // kg moves in 0.5 kg steps, lb in whole pounds.
                 val step = if (unit == WeightUnit.LB) 0.45359f else 0.5f
                 Stepper(
@@ -362,6 +449,26 @@ fun LiveWorkoutScreen(
                 )
             }
         }
+    }
+
+    weightDialogDecision?.let { decision ->
+        WeightChangeDialog(
+            decision = decision,
+            fmt = fmt,
+            onChoice = { choice ->
+                onResolveWeightDecision(decision, choice)
+                val next = afterWeightDialogAction
+                weightDialogDecision = null
+                afterWeightDialogAction = null
+                onPauseRestAutoAdvance(false)
+                next?.invoke()
+            },
+            onDismiss = {
+                weightDialogDecision = null
+                afterWeightDialogAction = null
+                onPauseRestAutoAdvance(false)
+            }
+        )
     }
 
     if (confirmStop) {
@@ -428,6 +535,7 @@ private fun TopBar(live: LiveWorkout, heartRate: Int?, onClose: () -> Unit) {
             val sub = buildList {
                 live.lifterName?.let { add(it) }
                 if (live.totalSets > 0) add("Set ${live.setNumber} of ${live.totalSets}")
+                live.supersetLabel?.let { add(it) }
                 heartRate?.let { add("♥ $it") }
             }.joinToString(" · ")
             if (sub.isNotEmpty()) Text(sub, style = MaterialTheme.typography.labelMedium, color = CleanColors.Muted)
@@ -529,7 +637,128 @@ private fun PositionBar(position: Float?) {
 }
 
 @Composable
+private fun BodyweightLifting(
+    live: LiveWorkout,
+    completedReps: Int,
+    onCompletedRepsChange: (Int) -> Unit
+) {
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterVertically)
+    ) {
+        if (live.isTimed) {
+            val remaining = (live.timerRemainingSeconds ?: 0).coerceAtLeast(0)
+            val total = (live.timerTotalSeconds ?: remaining).coerceAtLeast(1)
+            val progress by animateFloatAsState(
+                (remaining.toFloat() / total).coerceIn(0f, 1f),
+                tween(250),
+                label = "bwTimer"
+            )
+            val accent = CleanColors.Accent
+            val track = CleanColors.Line
+            Box(Modifier.size(240.dp), contentAlignment = Alignment.Center) {
+                Canvas(Modifier.fillMaxSize()) {
+                    val stroke = Stroke(width = 8.dp.toPx(), cap = StrokeCap.Round)
+                    drawArc(track, 0f, 360f, false, style = stroke)
+                    drawArc(accent, -90f, 360f * progress, false, style = stroke)
+                }
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        formatClock(remaining),
+                        fontSize = 56.sp,
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.displayLarge.copy(fontFeatureSettings = TABULAR)
+                    )
+                    Text("Bodyweight", color = CleanColors.Muted)
+                }
+            }
+            Text("No cable load · timer runs automatically", style = MaterialTheme.typography.bodyMedium, color = CleanColors.Muted)
+        } else {
+            BigNumber(
+                value = (live.targetReps ?: completedReps).toString(),
+                caption = if (live.targetReps != null) "target reps · bodyweight" else "AMRAP · bodyweight"
+            )
+            Text(
+                "No cable load — adjust completed reps below and tap Done when finished.",
+                style = MaterialTheme.typography.bodySmall,
+                color = CleanColors.Muted,
+                textAlign = TextAlign.Center
+            )
+            Stepper(
+                label = "Completed reps",
+                value = completedReps.toString(),
+                onMinus = { onCompletedRepsChange((completedReps - 1).coerceAtLeast(0)) },
+                onPlus = { onCompletedRepsChange((completedReps + 1).coerceAtMost(200)) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun WeightChangeDialog(
+    decision: PendingWeightDecision,
+    fmt: (Float) -> String,
+    onChoice: (WeightAdjustmentChoice) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        modifier = Modifier.clickSounds(),
+        containerColor = CleanColors.Background,
+        title = { Text("Save weight change?") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "${decision.exerciseName}: ${fmt(decision.plannedKg)} → ${fmt(decision.adjustedKg)}",
+                    style = MaterialTheme.typography.titleMedium
+                )
+                Text(
+                    "At ${decision.effectivePercent}%, this implies a 1RM of ${fmt(decision.impliedOneRepMaxKg)} (weight ÷ ${decision.effectivePercent}%).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = CleanColors.Muted
+                )
+                if (decision.routineId != null) {
+                    PrimaryButton(
+                        text = "Update 1RM & routine",
+                        accent = true,
+                        onClick = { onChoice(WeightAdjustmentChoice.BOTH) }
+                    )
+                    GhostButton(
+                        text = "Update 1RM only (${fmt(decision.impliedOneRepMaxKg)})",
+                        onClick = { onChoice(WeightAdjustmentChoice.UPDATE_ONE_REP_MAX) }
+                    )
+                    GhostButton(
+                        text = "Update \"${decision.routineName ?: "routine"}\" only",
+                        onClick = { onChoice(WeightAdjustmentChoice.UPDATE_ROUTINE) }
+                    )
+                    GhostButton(
+                        text = "Continue (this session only)",
+                        onClick = { onChoice(WeightAdjustmentChoice.CONTINUE_SESSION_ONLY) }
+                    )
+                } else {
+                    PrimaryButton(
+                        text = "Update 1RM to ${fmt(decision.impliedOneRepMaxKg)}",
+                        accent = true,
+                        onClick = { onChoice(WeightAdjustmentChoice.UPDATE_ONE_REP_MAX) }
+                    )
+                    GhostButton(
+                        text = "Continue (this session only)",
+                        onClick = { onChoice(WeightAdjustmentChoice.CONTINUE_SESSION_ONLY) }
+                    )
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Back", color = CleanColors.Muted) }
+        }
+    )
+}
+
+@Composable
 private fun Averages(live: LiveWorkout, fmt: (Float) -> String, history: List<HistoryEntry>, cables: Int) {
+    if (live.bodyweight) return
     val now = remember { nowMillis() }
     val month = remember(history, live.exerciseName, live.lifterId) {
         TrainingStats.exerciseAverages(history, live.exerciseName, live.lifterId, now - 30 * DAY_MS)
@@ -568,8 +797,8 @@ private fun Stat(label: String, value: String, modifier: Modifier = Modifier, ca
 
 @Composable
 private fun Resting(live: LiveWorkout) {
-    // The trainer only reports what's left, so the first value seen is the full rest.
-    var total by remember { mutableIntStateOf(live.restSeconds) }
+    // Key on restSessionId so a short superset transition rest resets the ring properly.
+    var total by remember(live.restSessionId) { mutableIntStateOf(live.restSeconds) }
     if (live.restSeconds > total) total = live.restSeconds
     val progress by animateFloatAsState(
         if (total > 0) live.restSeconds.toFloat() / total else 0f, tween(900), label = "rest"
@@ -589,7 +818,7 @@ private fun Resting(live: LiveWorkout) {
             }
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(formatClock(live.restSeconds), fontSize = 56.sp, fontWeight = FontWeight.Bold)
-                Text("Rest", color = CleanColors.Muted)
+                Text(if (live.isTransitionRest) "Switch exercises" else "Rest", color = CleanColors.Muted)
             }
         }
         live.lastReps?.let { Text("Last set: $it reps", style = MaterialTheme.typography.bodyMedium, color = CleanColors.Muted) }
@@ -621,13 +850,26 @@ private fun UpNext(live: LiveWorkout, fmt: (Float) -> String, cables: Int, echoL
         )
         val detail = buildList {
             if (live.totalSets > 0) add("Set ${live.setNumber} of ${live.totalSets}")
-            add(live.targetReps?.let { "$it reps" } ?: "As many reps as you can")
+            when {
+                live.isTimed -> add("${live.timerTotalSeconds ?: live.timerRemainingSeconds ?: 0}s timed")
+                live.targetReps != null -> add("${live.targetReps} reps")
+                else -> add("As many reps as you can")
+            }
         }.joinToString(" · ")
         Text(detail, style = MaterialTheme.typography.titleMedium, color = CleanColors.Muted, textAlign = TextAlign.Center)
-        if (echoLevel != null) {
-            Text("Echo · ${echoLevel.label}", style = MaterialTheme.typography.displaySmall.copy(fontWeight = FontWeight.Bold), textAlign = TextAlign.Center)
-        } else {
-            LoadText(fmt(live.loadKg), cables, style = MaterialTheme.typography.displaySmall.copy(fontWeight = FontWeight.Bold))
+        when {
+            live.bodyweight -> Text(
+                "Bodyweight · no cable load",
+                style = MaterialTheme.typography.titleLarge,
+                color = CleanColors.AccentInk,
+                textAlign = TextAlign.Center
+            )
+            echoLevel != null -> Text(
+                "Echo · ${echoLevel.label}",
+                style = MaterialTheme.typography.displaySmall.copy(fontWeight = FontWeight.Bold),
+                textAlign = TextAlign.Center
+            )
+            else -> LoadText(fmt(live.loadKg), cables, style = MaterialTheme.typography.displaySmall.copy(fontWeight = FontWeight.Bold))
         }
         live.lastReps?.let { Text("Last set: $it reps", style = MaterialTheme.typography.bodyMedium, color = CleanColors.Muted) }
         Text("Swipe or use the buttons to pick another set or exercise.", style = MaterialTheme.typography.bodySmall, color = CleanColors.Muted, textAlign = TextAlign.Center)

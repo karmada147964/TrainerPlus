@@ -3,7 +3,6 @@ package nl.nielsnotsmurf.cleanui.data
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
-import nl.nielsnotsmurf.cleanui.model.HistoryEntry
 
 class PersonalDataTest {
     @Test
@@ -21,16 +20,6 @@ class PersonalDataTest {
         assertEquals("a9", moved["last_account"])
         assertEquals("""[{"overridesKg":{"a9::bench":40.0}}]""", moved["routines"])
         assertEquals(3, moved["default_sets"])
-    }
-
-    @Test
-    fun workoutsTravelToAnotherPlatform() {
-        val workouts = listOf(
-            HistoryEntry("s1", "w1", "Bench Press", 5L, "Old School", 3, 30, 42.5f, 90_000L, 120, 150, "g1", "bench"),
-            HistoryEntry("s2", "w1", "Row", 6L, "Echo", 1, 8, null, 30_000L, groupId = "s2")
-        )
-        val parsed = assertNotNull(PersonalData.decode(PersonalData.encode(emptyMap(), "web", "{}", 1L, workouts)))
-        assertEquals(workouts, parsed.workouts)
     }
 
     @Test

@@ -11,15 +11,25 @@ android {
     namespace = "com.example.vitruvianredux"
     compileSdk = 36
 
+    // -Pplay=true builds the Google Play version: no external payment or donation links and no classic layout.
+    val playStore = (project.findProperty("play") as String?)?.toBoolean() ?: false
+    val customAppId = (project.findProperty("appId") as String?)?.takeIf { it.isNotBlank() }
+        ?: System.getenv("APP_ID")?.takeIf { it.isNotBlank() }
+        ?: "nl.nielsnotsmurf.cable"
+    val customAppName = (project.findProperty("appName") as String?)?.takeIf { it.isNotBlank() }
+        ?: System.getenv("APP_NAME")?.takeIf { it.isNotBlank() }
+
     defaultConfig {
-        // Its own ID (not the upstream app's), so Cable installs next to it instead of over it.
-        // The Kotlin packages keep the old name; only the installed app ID changed.
-        applicationId = "nl.nielsnotsmurf.cable"
+        // Configurable via -PappId=... or APP_ID env var for personal Play Console Internal Testing forks.
+        // The Kotlin packages keep the old name; only the installed app ID changes.
+        applicationId = customAppId
+        manifestPlaceholders["appName"] = customAppName ?: "@string/app_name"
         minSdk = 26
         targetSdk = 36
         // CI release builds pass these so every published APK upgrades the last one
         versionCode = System.getenv("APP_VERSION_CODE")?.toIntOrNull() ?: 11
         versionName = System.getenv("APP_VERSION_NAME") ?: "1.1.0"
+        buildConfigField("boolean", "PLAY_STORE", playStore.toString())
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -30,30 +40,25 @@ android {
     signingConfigs {
         create("release") {
             // CI release builds sign with the private key from the repo's GitHub secrets,
-            // so every published APK has the same signature and installs over the last one.
+            // so every published APK/AAB has the same signature and upgrades cleanly.
             val ciKeystore = System.getenv("SIGNING_KEYSTORE_PATH")?.let { file(it) }
-            // Local builds fall back to the debug keystore, which allows the app to be
-            // installed without "invalid package" errors.
+            // Local non-Play builds fall back to the debug keystore so they can still be installed.
             val keystorePath = file("${System.getProperty("user.home")}/.android/debug.keystore")
             if (ciKeystore != null && ciKeystore.exists()) {
                 storeFile = ciKeystore
                 storePassword = System.getenv("SIGNING_STORE_PASSWORD")
                 keyAlias = System.getenv("SIGNING_KEY_ALIAS")
                 keyPassword = System.getenv("SIGNING_KEY_PASSWORD")
-            } else if (keystorePath.exists()) {
+            } else if (!playStore && keystorePath.exists()) {
                 storeFile = keystorePath
                 storePassword = "android"
                 keyAlias = "androiddebugkey"
                 keyPassword = "android"
             } else {
-                logger.warn("Debug keystore not found at ${keystorePath}. Release builds will be unsigned.")
+                logger.warn("Release keystore not configured (playStore=$playStore). Release builds will be unsigned.")
             }
         }
     }
-
-    // -Pplay=true builds the Google Play version: no external payment or donation links and no classic layout.
-    val playStore = (project.findProperty("play") as String?)?.toBoolean() ?: false
-    defaultConfig.buildConfigField("boolean", "PLAY_STORE", playStore.toString())
 
     buildTypes {
         release {
