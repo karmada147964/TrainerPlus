@@ -62,17 +62,17 @@ fun WorkoutBuilderCard(
         modifier = modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(Brush.linearGradient(listOf(CleanColors.Ink, CleanColors.Ink, CleanColors.AccentInk)))
+            .background(Brush.linearGradient(listOf(CleanColors.Elevated, CleanColors.Surface, CleanColors.AccentSoft)))
             .border(1.5.dp, CleanColors.Glow.copy(alpha = 0.45f), shape)
             .padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("BUILD A WORKOUT", style = MaterialTheme.typography.labelSmall, color = CleanColors.Glow)
+        Text("BUILD A WORKOUT", style = MaterialTheme.typography.labelSmall, color = CleanColors.AccentInk)
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 "What are you training?",
                 style = MaterialTheme.typography.headlineSmall,
-                color = Color.White,
+                color = CleanColors.Ink,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.weight(1f)
             )
@@ -80,7 +80,7 @@ fun WorkoutBuilderCard(
                 title = "Build a workout",
                 text = "The number behind a muscle group is how many of its exercises have a tested 1RM. Loads follow each " +
                     "lifter's 1RM, and exercises on the same equipment stay together.",
-                tint = Color.White.copy(alpha = 0.8f)
+                tint = CleanColors.Muted
             )
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -102,14 +102,14 @@ fun WorkoutBuilderCard(
                 .fillMaxWidth()
                 .heightIn(min = 52.dp)
                 .clip(RoundedCornerShape(16.dp))
-                .background(if (ready) CleanColors.Accent else Color.White.copy(alpha = 0.12f))
+                .background(if (ready) CleanColors.Accent else CleanColors.Line)
                 .clickable(enabled = ready, role = Role.Button) { onBuild(BODY_REGIONS.filter { it in selected }, minutes) },
             contentAlignment = Alignment.Center
         ) {
             Text(
                 if (ready) "Build my workout" else "Pick one or more groups",
                 style = MaterialTheme.typography.labelLarge,
-                color = if (ready) Color.White else Color.White.copy(alpha = 0.7f)
+                color = if (ready) Color.White else CleanColors.Muted
             )
         }
     }
@@ -121,13 +121,13 @@ private fun DarkChip(text: String, selected: Boolean, onClick: () -> Unit) {
     Box(
         Modifier
             .clip(shape)
-            .background(if (selected) Color.White else Color.Transparent)
-            .border(1.dp, if (selected) Color.White else Color.White.copy(alpha = 0.3f), shape)
+            .background(if (selected) CleanColors.Ink else CleanColors.Background.copy(alpha = 0.55f))
+            .border(1.dp, if (selected) CleanColors.Ink else CleanColors.Line, shape)
             .clickable(role = Role.Button, onClick = onClick)
             .heightIn(min = 44.dp)
             .padding(horizontal = 14.dp),
         contentAlignment = Alignment.Center
     ) {
-        Text(text, style = MaterialTheme.typography.labelMedium, color = if (selected) CleanColors.Ink else Color.White)
+        Text(text, style = MaterialTheme.typography.labelMedium, color = if (selected) CleanColors.OnInk else CleanColors.Ink)
     }
 }

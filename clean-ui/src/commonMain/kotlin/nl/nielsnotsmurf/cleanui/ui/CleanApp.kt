@@ -339,7 +339,7 @@ private fun SignedInApp(
         AlertDialog(
             onDismissRequest = { tourOffered = true },
             modifier = Modifier.clickSounds(),
-            containerColor = CleanColors.Background,
+            containerColor = CleanColors.Elevated,
             title = { Text("Welcome, $name") },
             text = { Text("Take a one-minute tour? Arrows point out each part of the app. It's in Settings too.") },
             confirmButton = { TextButton(onClick = { tourOffered = true; tour.start() }) { Text("Show me around") } },
@@ -348,12 +348,6 @@ private fun SignedInApp(
             }
         )
     }
-
-    // Once a month (and after "Later"), a short donation request; never over the tour or a workout.
-    DonationPrompt(
-        store = rememberCleanUiStore(),
-        allowed = !Distribution.playStore && !tour.isRunning && live == null && (tourOffered || account.tour(me) != TourStatus.NotSeen)
-    )
 
     // Phones get the tab bar at the bottom; tablets, iPads, landscape and desktop a rail on the
     // left, with the screens kept to a readable width.
@@ -705,29 +699,31 @@ private fun SignedInApp(
 
 @Composable
 private fun ResumeBar(live: LiveWorkout, onResume: () -> Unit) {
+    val shape = RoundedCornerShape(16.dp)
     Row(
         Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 6.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(CleanColors.Ink)
+            .clip(shape)
+            .background(CleanColors.Elevated)
+            .border(1.dp, CleanColors.Accent.copy(alpha = 0.55f), shape)
             .clickable(onClick = onResume)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(Modifier.weight(1f)) {
-            Text("Workout running", style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = 0.7f))
+            Text("Workout running", style = MaterialTheme.typography.labelMedium, color = CleanColors.Muted)
             Text(
                 listOfNotNull(
                     live.exerciseName.ifBlank { null },
                     if (live.phase == LivePhase.RESTING) "rest ${formatClock(live.restSeconds)}" else null
                 ).joinToString(" · ").ifBlank { "Workout" },
                 style = MaterialTheme.typography.titleMedium,
-                color = Color.White,
+                color = CleanColors.Ink,
                 maxLines = 1
             )
         }
-        Text("Resume", style = MaterialTheme.typography.labelLarge, color = CleanColors.Accent, fontWeight = FontWeight.SemiBold)
+        Text("Resume", style = MaterialTheme.typography.labelLarge, color = CleanColors.AccentInk, fontWeight = FontWeight.SemiBold)
     }
 }
 
@@ -746,7 +742,7 @@ private fun ScreenTitle(text: String, onBack: (() -> Unit)?) {
 
 @Composable
 private fun TabBar(currentRoute: String?, onSelect: (String) -> Unit) {
-    Column(Modifier.fillMaxWidth().background(CleanColors.Background)) {
+    Column(Modifier.fillMaxWidth().background(CleanColors.Surface)) {
         HorizontalDivider(color = CleanColors.Line)
         Row(Modifier.fillMaxWidth().padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
             TABS.forEach { tab ->
@@ -786,7 +782,7 @@ private fun TabBar(currentRoute: String?, onSelect: (String) -> Unit) {
 /** The tabs as a rail down the left side, for wide screens. */
 @Composable
 private fun TabRail(currentRoute: String?, onSelect: (String) -> Unit) {
-    Row(Modifier.fillMaxHeight().background(CleanColors.Background)) {
+    Row(Modifier.fillMaxHeight().background(CleanColors.Surface)) {
         Column(
             Modifier.fillMaxHeight().width(88.dp).padding(vertical = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -845,7 +841,7 @@ private fun TrainButton(tab: Tab, selected: Boolean, modifier: Modifier, raised:
                 )
                 .clip(CircleShape)
                 .background(if (selected) CleanColors.Accent else CleanColors.AccentSoft)
-                .border(4.dp, CleanColors.Background, CircleShape)
+                .border(4.dp, CleanColors.Surface, CircleShape)
                 .clickable(interactionSource = source, indication = null, role = Role.Tab, onClick = onClick),
             contentAlignment = Alignment.Center
         ) {

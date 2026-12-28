@@ -97,7 +97,7 @@ fun CleanUiHost(viewModel: MainViewModel) {
         gateway = bridge,
         // Lifting and Just Lift reuse the classic, hardware-tested screens for now.
         activeWorkoutContent = { nav ->
-            VitruvianTheme(themeMode = ThemeMode.LIGHT) {
+            VitruvianTheme(themeMode = ThemeMode.DARK) {
                 ActiveWorkoutScreen(
                     navController = nav,
                     viewModel = viewModel,
@@ -106,20 +106,20 @@ fun CleanUiHost(viewModel: MainViewModel) {
             }
         },
         justLiftContent = { nav ->
-            VitruvianTheme(themeMode = ThemeMode.LIGHT) {
-                JustLiftScreen(navController = nav, viewModel = viewModel, themeMode = ThemeMode.LIGHT)
+            VitruvianTheme(themeMode = ThemeMode.DARK) {
+                JustLiftScreen(navController = nav, viewModel = viewModel, themeMode = ThemeMode.DARK)
             }
         },
         // Every other classic feature stays reachable inside the Clean layout until its clean version lands.
         classicContent = { screen, nav ->
-            VitruvianTheme(themeMode = ThemeMode.LIGHT) {
+            VitruvianTheme(themeMode = ThemeMode.DARK) {
                 ClassicScreenContent(screen, nav, viewModel)
             }
         },
         heartRateContent = { lifterId, onDismiss ->
             val profiles by viewModel.profiles.collectAsState()
             profiles.firstOrNull { it.id == lifterId }?.let { profile ->
-                VitruvianTheme(themeMode = ThemeMode.LIGHT) {
+                VitruvianTheme(themeMode = ThemeMode.DARK) {
                     HeartRateSensorDialog(
                         viewModel = viewModel,
                         profile = profile,
@@ -138,7 +138,7 @@ fun CleanUiHost(viewModel: MainViewModel) {
 @Composable
 private fun ClassicScreenContent(screen: ClassicScreen, nav: NavController, viewModel: MainViewModel) {
     when (screen) {
-        ClassicScreen.ANALYTICS -> AnalyticsScreen(viewModel = viewModel, themeMode = ThemeMode.LIGHT)
+        ClassicScreen.ANALYTICS -> AnalyticsScreen(viewModel = viewModel, themeMode = ThemeMode.DARK)
         ClassicScreen.ASSESSMENT -> BaselineAssessmentScreen(navController = nav, viewModel = viewModel)
         ClassicScreen.CONNECTION_LOGS -> ConnectionLogsScreen(onNavigateBack = { nav.popBackStack() }, mainViewModel = viewModel)
         ClassicScreen.PROTOCOL_TESTER -> ProtocolTesterScreen(onNavigateBack = { nav.popBackStack() })
@@ -161,21 +161,21 @@ private fun BluetoothPermissionPrompt(
     onContinueOffline: () -> Unit
 ) {
     Column(
-        modifier = Modifier.fillMaxSize().background(Color.White).padding(24.dp),
+        modifier = Modifier.fillMaxSize().background(Color(0xFF0C1017)).padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically)
     ) {
-        Text("Connect your trainer", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0F1217))
+        Text("Connect your trainer", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Color(0xFFF3F6FA))
         Text(
-            "Cable needs Bluetooth access to find and control your trainer. Nothing leaves your phone.",
+            "Trainer+ needs Bluetooth access to find and control your machine. Nothing leaves your phone.",
             fontSize = 16.sp,
-            color = Color(0xFF6B7280)
+            color = Color(0xFF94A3B8)
         )
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 56.dp)
                 .clip(RoundedCornerShape(18.dp))
-                .background(Color(0xFF0F1217))
+                .background(Color(0xFFFF453A))
                 .clickable(onClick = onAllow),
             contentAlignment = Alignment.Center
         ) {
@@ -186,11 +186,12 @@ private fun BluetoothPermissionPrompt(
                 .fillMaxWidth()
                 .heightIn(min = 52.dp)
                 .clip(RoundedCornerShape(16.dp))
-                .border(1.5.dp, Color(0xFFE5E7EB), RoundedCornerShape(16.dp))
+                .background(Color(0xFF151B26))
+                .border(1.5.dp, Color(0xFF263042), RoundedCornerShape(16.dp))
                 .clickable(onClick = onContinueOffline),
             contentAlignment = Alignment.Center
         ) {
-            Text("Continue without trainer", color = Color(0xFF0F1217), fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+            Text("Continue without trainer", color = Color(0xFFF3F6FA), fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
         }
     }
 }

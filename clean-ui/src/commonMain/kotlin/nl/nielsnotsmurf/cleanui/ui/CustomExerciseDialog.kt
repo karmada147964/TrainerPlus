@@ -64,7 +64,7 @@ fun CustomExerciseDialog(
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
             modifier = Modifier.clickSounds(),
-            containerColor = CleanColors.Background,
+            containerColor = CleanColors.Elevated,
             title = { Text("Delete \"${initial.name}\"?") },
             text = {
                 val routineNote = when {
@@ -89,7 +89,7 @@ fun CustomExerciseDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         modifier = Modifier.clickSounds(),
-        containerColor = CleanColors.Background,
+        containerColor = CleanColors.Elevated,
         title = { Text(if (initial == null) "Add custom exercise" else "Edit exercise") },
         text = {
             Column(

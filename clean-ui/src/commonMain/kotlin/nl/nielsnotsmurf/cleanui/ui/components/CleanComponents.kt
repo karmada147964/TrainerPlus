@@ -90,6 +90,7 @@ fun InfoButton(title: String, text: String, modifier: Modifier = Modifier, tint:
     }
     if (open) AlertDialog(
         onDismissRequest = { open = false },
+        containerColor = CleanColors.Elevated,
         title = { Text(title) },
         text = { Text(text, style = MaterialTheme.typography.bodyLarge) },
         confirmButton = { TextButton(onClick = { open = false }) { Text("Got it", color = CleanColors.Ink) } }
@@ -129,7 +130,7 @@ fun LifterChip(lifter: UiLifter, selected: Boolean, onClick: () -> Unit) {
         Text(
             lifter.name,
             style = MaterialTheme.typography.labelMedium,
-            color = if (selected) Color.White else CleanColors.Ink
+            color = if (selected) CleanColors.OnInk else CleanColors.Ink
         )
     }
 }
@@ -138,9 +139,9 @@ fun LifterChip(lifter: UiLifter, selected: Boolean, onClick: () -> Unit) {
 fun CleanFilterChip(text: String, selected: Boolean, onClick: () -> Unit) {
     val shape = RoundedCornerShape(50)
     val source = remember { MutableInteractionSource() }
-    val fill by animateColorAsState(if (selected) CleanColors.Ink else Color.Transparent, label = "chipFill")
+    val fill by animateColorAsState(if (selected) CleanColors.Ink else CleanColors.Surface, label = "chipFill")
     val edge by animateColorAsState(if (selected) CleanColors.Ink else CleanColors.Line, label = "chipEdge")
-    val label by animateColorAsState(if (selected) Color.White else CleanColors.Ink, label = "chipLabel")
+    val label by animateColorAsState(if (selected) CleanColors.OnInk else CleanColors.Ink, label = "chipLabel")
     Box(
         modifier = Modifier
             .pressScale(source)
@@ -185,9 +186,18 @@ fun PrimaryButton(
         contentAlignment = Alignment.Center
     ) {
         if (loading) {
-            CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
+            CircularProgressIndicator(
+                color = if (accent) Color.White else CleanColors.OnInk,
+                strokeWidth = 2.dp,
+                modifier = Modifier.size(22.dp)
+            )
         } else {
-            Text(text, style = MaterialTheme.typography.labelLarge, color = if (enabled) Color.White else CleanColors.Muted)
+            val fg = when {
+                !enabled -> CleanColors.Muted
+                accent -> Color.White
+                else -> CleanColors.OnInk
+            }
+            Text(text, style = MaterialTheme.typography.labelLarge, color = fg)
         }
     }
 }
@@ -202,6 +212,7 @@ fun GhostButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier
             .pressScale(source)
             .heightIn(min = 52.dp)
             .clip(shape)
+            .background(CleanColors.Surface)
             .border(1.5.dp, CleanColors.Line, shape)
             .clickable(interactionSource = source, indication = LocalIndication.current, role = Role.Button, onClick = onClick)
             .padding(horizontal = 12.dp),
@@ -284,7 +295,8 @@ fun Tile(title: String, subtitle: String, onClick: () -> Unit, modifier: Modifie
             .pressScale(source)
             .heightIn(min = 96.dp)
             .clip(shape)
-            .border(1.5.dp, CleanColors.Line, shape)
+            .background(CleanColors.Surface)
+            .border(1.dp, CleanColors.Line, shape)
             .clickable(interactionSource = source, indication = LocalIndication.current, role = Role.Button, onClick = onClick)
             .padding(12.dp),
         verticalArrangement = Arrangement.SpaceBetween
@@ -315,7 +327,7 @@ fun Stepper(
         val entered = text.replace(',', '.').toFloatOrNull()?.takeIf { it > 0f }
         AlertDialog(
             onDismissRequest = { typing = false },
-            containerColor = CleanColors.Background,
+            containerColor = CleanColors.Elevated,
             title = { Text(label) },
             text = {
                 OutlinedTextField(
@@ -379,11 +391,12 @@ private fun StepperKey(symbol: String, onClick: () -> Unit, size: Dp = 48.dp) {
         modifier = Modifier
             .size(size)
             .clip(RoundedCornerShape(12.dp))
-            .background(Color.White)
+            .background(CleanColors.Elevated)
+            .border(1.dp, CleanColors.Line, RoundedCornerShape(12.dp))
             .clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
-        Text(symbol, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+        Text(symbol, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = CleanColors.Ink)
     }
 }
 
@@ -402,9 +415,10 @@ fun ConnectionPill(
             Text(
                 "Simulate",
                 style = MaterialTheme.typography.labelMedium,
-                color = CleanColors.Accent,
+                color = CleanColors.AccentInk,
                 modifier = Modifier
                     .clip(RoundedCornerShape(50))
+                    .background(CleanColors.Surface)
                     .border(1.dp, CleanColors.Line, RoundedCornerShape(50))
                     .clickable(role = Role.Button) { onSimulate?.invoke() }
                     .padding(horizontal = 12.dp, vertical = 6.dp)
@@ -428,7 +442,7 @@ private fun StatusPill(connection: TrainerConnection, onDisconnect: (() -> Unit)
     if (asking && canDisconnect) {
         AlertDialog(
             onDismissRequest = { asking = false },
-            containerColor = CleanColors.Background,
+            containerColor = CleanColors.Elevated,
             title = { Text("Disconnect ${(connection as TrainerConnection.Connected).deviceName}?") },
             text = { Text("The trainer is free again for another phone or browser. Starting a set connects it again.") },
             confirmButton = {
@@ -440,6 +454,7 @@ private fun StatusPill(connection: TrainerConnection, onDisconnect: (() -> Unit)
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(50))
+            .background(CleanColors.Surface)
             .border(1.dp, CleanColors.Line, RoundedCornerShape(50))
             .then(
                 when {
@@ -455,7 +470,7 @@ private fun StatusPill(connection: TrainerConnection, onDisconnect: (() -> Unit)
         Dot(color, 8)
         Text(text, style = MaterialTheme.typography.labelMedium)
         if (canDisconnect) Text("· Disconnect", style = MaterialTheme.typography.labelMedium, color = CleanColors.Muted)
-        if (canConnect) Text("· Connect", style = MaterialTheme.typography.labelMedium, color = CleanColors.Accent)
+        if (canConnect) Text("· Connect", style = MaterialTheme.typography.labelMedium, color = CleanColors.AccentInk)
     }
 }
 

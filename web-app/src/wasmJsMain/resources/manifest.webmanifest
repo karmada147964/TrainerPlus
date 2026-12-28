@@ -1,13 +1,13 @@
 {
-  "name": "Cable (web beta)",
-  "short_name": "Cable",
-  "description": "For Vitruvian V-Form & Trainer+: plans, 1RMs, history and live sets in your browser. Unofficial, not affiliated with Vitruvian.",
+  "name": "Trainer+",
+  "short_name": "Trainer+",
+  "description": "Unofficial web & Android companion for Vitruvian machines: custom exercises, supersets, 1RMs, history and live sets. Not affiliated with Vitruvian.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "orientation": "any",
-  "background_color": "#ffffff",
-  "theme_color": "#000000",
+  "background_color": "#0c1017",
+  "theme_color": "#0c1017",
   "icons": [
     { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
     { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },

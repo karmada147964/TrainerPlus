@@ -1,7 +1,5 @@
 package nl.nielsnotsmurf.webapp
 
-import nl.nielsnotsmurf.cleanui.ui.DONATE_URL
-import nl.nielsnotsmurf.cleanui.ui.SPONSOR_URL
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -69,10 +67,9 @@ fun WebIntro(onDone: () -> Unit) {
             Modifier.widthIn(max = 560.dp).fillMaxWidth().padding(horizontal = 20.dp, vertical = 24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            Text("Cable on the web", style = MaterialTheme.typography.headlineLarge)
+            Text("Trainer+", style = MaterialTheme.typography.headlineLarge)
             Text(
-                "This is the full app, running in your browser: profiles, plans, 1RMs, history and live sets. " +
-                    "It's a web page rather than an installed app, so it can feel a little slower than the Android app.",
+                "Your web app for Vitruvian workouts: profiles, custom exercises, supersets, 1RMs, history and live sets.",
                 style = MaterialTheme.typography.bodyLarge
             )
             Text(
@@ -87,8 +84,7 @@ fun WebIntro(onDone: () -> Unit) {
                     "site data, so export your data now and then: Settings, Export and import.",
                 style = MaterialTheme.typography.bodyMedium
             )
-            AppStoreGoal()
-            PrimaryButton("Start", onClick = { LocalStorage[INTRO_SEEN] = nowMillis().toString(); onDone() })
+            PrimaryButton("Start", accent = true, onClick = { LocalStorage[INTRO_SEEN] = nowMillis().toString(); onDone() })
         }
     }
 }
@@ -115,25 +111,30 @@ fun InstallGuide() {
             "Open this page in Safari.",
             "Tap Share (the square with the arrow pointing up).",
             "Tap Add to Home Screen, then Add.",
-            "Open Cable from its new icon."
+            "Open Trainer+ from its new icon."
         )
         canPrompt -> PrimaryButton("Install app", accent = true, onClick = { promptInstall(); canPrompt = false })
         platform == WebPlatform.ANDROID -> Steps(
             "Open this page in Chrome.",
             "Tap the menu (three dots, top right).",
             "Tap Install app or Add to Home screen.",
-            "Open Cable from its new icon."
+            "Open Trainer+ from its new icon."
         )
         else -> Steps(
             "Open this page in Chrome or Edge.",
-            "Click the install icon at the right of the address bar, or open the menu and choose Install Cable.",
-            "Open Cable from your apps."
+            "Click the install icon at the right of the address bar, or open the menu and choose Install Trainer+.",
+            "Open Trainer+ from your apps."
         )
     }
 
     SectionLabel("Your trainer and heart rate", Modifier.padding(top = 8.dp))
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).border(1.5.dp, CleanColors.Line, RoundedCornerShape(18.dp)).padding(16.dp),
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(CleanColors.Surface)
+            .border(1.dp, CleanColors.Line, RoundedCornerShape(18.dp))
+            .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         if (platform == WebPlatform.IOS && !bluefy) {
@@ -208,7 +209,13 @@ fun WebDataExtras() {
             Switch(
                 checked = keepAlive,
                 onCheckedChange = null,
-                colors = SwitchDefaults.colors(checkedTrackColor = CleanColors.Accent, checkedThumbColor = Color.White)
+                colors = SwitchDefaults.colors(
+                    checkedTrackColor = CleanColors.Accent,
+                    checkedThumbColor = Color.White,
+                    uncheckedTrackColor = CleanColors.Elevated,
+                    uncheckedBorderColor = CleanColors.Line,
+                    uncheckedThumbColor = CleanColors.Muted
+                )
             )
         }
 
@@ -251,22 +258,15 @@ fun WebDataExtras() {
             Switch(
                 checked = counting,
                 onCheckedChange = null,
-                colors = SwitchDefaults.colors(checkedTrackColor = CleanColors.Accent, checkedThumbColor = Color.White)
+                colors = SwitchDefaults.colors(
+                    checkedTrackColor = CleanColors.Accent,
+                    checkedThumbColor = Color.White,
+                    uncheckedTrackColor = CleanColors.Elevated,
+                    uncheckedBorderColor = CleanColors.Line,
+                    uncheckedThumbColor = CleanColors.Muted
+                )
             )
         }
         InstallGuide()
     }
-}
-
-/** The sponsor goal for real iPhone and Play Store apps, in the intro. Settings has "Support Cable" (shared with the app). */
-@Composable
-fun AppStoreGoal() {
-    SectionLabel("Toward iPhone and Play Store apps", Modifier.padding(top = 8.dp))
-    Text(
-        "Cable is free, versus €35 a month for the official app. Once donations cover about €200 (Apple's developer account at \$99 a year " +
-            "for two years, and Google Play's one-time \$25), Cable moves to TestFlight on iPhone and iPad and to the Play Store.",
-        style = MaterialTheme.typography.bodyMedium
-    )
-    PrimaryButton("Donate on GoFundMe", accent = true, onClick = { openUrl(DONATE_URL) })
-    PrimaryButton("Sponsor on GitHub", onClick = { openUrl(SPONSOR_URL) })
 }

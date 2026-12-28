@@ -136,7 +136,7 @@ actual fun rememberScreenLockCheck(title: String, onConfirmed: () -> Unit): () -
         AlertDialog(
             onDismissRequest = { ask = false },
             modifier = Modifier.clickSounds(),
-            containerColor = CleanColors.Background,
+            containerColor = CleanColors.Elevated,
             title = { Text(title) },
             text = { Text("A browser has no screen lock, so the PIN can be removed without one.") },
             confirmButton = { TextButton(onClick = { ask = false; confirmed() }) { Text("Remove PIN", color = CleanColors.Danger) } },

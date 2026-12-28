@@ -113,9 +113,14 @@ fun TodayScreen(
     ) {
         item {
             Column(Modifier.fillMaxWidth().padding(top = 12.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        dayFormat.format(now).replaceFirstChar { it.titlecase() },
+                        "TRAINER+",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CleanColors.AccentInk
+                    )
+                    Text(
+                        "·  " + dayFormat.format(now).replaceFirstChar { it.titlecase() },
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.weight(1f)
                     )
@@ -131,8 +136,6 @@ fun TodayScreen(
                 }
             }
         }
-
-        item { TreckPromo() }
 
         item {
             Card(Modifier.tourTarget(TourTargets.WHO)) {
@@ -406,7 +409,7 @@ private fun SmallButton(text: String, filled: Boolean, onClick: () -> Unit) {
         color = if (filled) Color.White else CleanColors.Ink,
         modifier = Modifier
             .clip(shape)
-            .background(if (filled) CleanColors.Accent else CleanColors.Background)
+            .background(if (filled) CleanColors.Accent else CleanColors.Elevated)
             .border(1.dp, if (filled) CleanColors.Accent else CleanColors.Line, shape)
             .clickable(role = Role.Button, onClick = onClick)
             .heightIn(min = 44.dp)

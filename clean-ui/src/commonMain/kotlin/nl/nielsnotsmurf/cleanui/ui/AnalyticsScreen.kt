@@ -417,7 +417,7 @@ private fun BodyCard(
                     Text(
                         if (s == BodySide.FRONT) "Front" else "Back",
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (s == side) Color.White else CleanColors.Ink,
+                        color = if (s == side) CleanColors.OnInk else CleanColors.Ink,
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
                             .background(if (s == side) CleanColors.Ink else Color.Transparent)
@@ -462,8 +462,8 @@ private fun BodyCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Text("Only $region", style = MaterialTheme.typography.labelMedium, color = Color.White)
-                Icon(Icons.Filled.Close, contentDescription = "Show all regions", tint = Color.White, modifier = Modifier.size(16.dp))
+                Text("Only $region", style = MaterialTheme.typography.labelMedium, color = CleanColors.OnInk)
+                Icon(Icons.Filled.Close, contentDescription = "Show all regions", tint = CleanColors.OnInk, modifier = Modifier.size(16.dp))
             }
         } else {
             Text("Tap a region to see only that region below.", style = MaterialTheme.typography.bodySmall)

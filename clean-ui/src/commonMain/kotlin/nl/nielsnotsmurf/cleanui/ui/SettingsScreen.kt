@@ -280,17 +280,7 @@ fun SettingsScreen(
             LinkRow("Send feedback", "Report a problem or share an idea on GitHub", {
                 uriHandler.openUri(feedbackUrl)
             })
-            // Google Play only allows payments through Play billing, so its build shows no price or donation links.
-            if (!Distribution.playStore) {
-                InfoRow("Price", "Cable is free, versus €35 a month for the official Vitruvian app")
-                LinkRow(
-                    "Support Cable",
-                    "Donate on GoFundMe, no account needed; about €200 brings it to TestFlight (iPhone) and the Play Store",
-                    { uriHandler.openUri(DONATE_URL) }
-                )
-                LinkRow("Sponsor on GitHub", "If you'd rather give through GitHub Sponsors", { uriHandler.openUri(SPONSOR_URL) })
-            }
-            LinkRow("Privacy policy", "What Cable stores (only on this device) and what it never collects", { uriHandler.openUri(PRIVACY_URL) })
+            LinkRow("Privacy policy", "What Trainer+ stores (only on this device) and what it never collects", { uriHandler.openUri(PRIVACY_URL) })
         }
 
         SectionLabel("Data", Modifier.padding(top = 8.dp))
@@ -326,7 +316,7 @@ fun SettingsScreen(
         AlertDialog(
             onDismissRequest = { showHeartRateGuide = false },
             modifier = Modifier.clickSounds(),
-            containerColor = CleanColors.Background,
+            containerColor = CleanColors.Elevated,
             title = { Text("Heart rate setup") },
             text = { Column(Modifier.verticalScroll(rememberScrollState())) { HeartRateSteps() } },
             confirmButton = {
@@ -348,7 +338,11 @@ fun SettingsScreen(
 @Composable
 private fun Group(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     Column(
-        modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).border(1.5.dp, CleanColors.Line, RoundedCornerShape(18.dp))
+        modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(CleanColors.Surface)
+            .border(1.dp, CleanColors.Line, RoundedCornerShape(18.dp))
             .padding(horizontal = 16.dp, vertical = 4.dp)
     ) { content() }
 }
@@ -366,16 +360,14 @@ private fun Toggle(title: String, subtitle: String, checked: Boolean, onChange: 
         Switch(
             checked = checked,
             onCheckedChange = null,
-            colors = SwitchDefaults.colors(checkedTrackColor = CleanColors.Accent, checkedThumbColor = Color.White)
+            colors = SwitchDefaults.colors(
+                checkedTrackColor = CleanColors.Accent,
+                checkedThumbColor = Color.White,
+                uncheckedTrackColor = CleanColors.Elevated,
+                uncheckedBorderColor = CleanColors.Line,
+                uncheckedThumbColor = CleanColors.Muted
+            )
         )
-    }
-}
-
-@Composable
-private fun InfoRow(title: String, subtitle: String) {
-    Column(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(vertical = 8.dp), verticalArrangement = Arrangement.Center) {
-        Text(title, style = MaterialTheme.typography.bodyLarge)
-        Text(subtitle, style = MaterialTheme.typography.bodySmall)
     }
 }
 
@@ -404,9 +396,3 @@ object Distribution {
     /** False in the iOS app: its canvas stops at the safe area, where the glow would show as a hard frame. */
     var edgeGlow: Boolean = true
 }
-
-/** GitHub Sponsors, for people who use GitHub. Shown in Settings on the app and the web. */
-const val SPONSOR_URL = "https://github.com/sponsors/NielsNotsmurf"
-
-/** GoFundMe, for donations without a GitHub account. The main donation link on the app and the web. */
-const val DONATE_URL = "https://gofund.me/0a5d05a21"

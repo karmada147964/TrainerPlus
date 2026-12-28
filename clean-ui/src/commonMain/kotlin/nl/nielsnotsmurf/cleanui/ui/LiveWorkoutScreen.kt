@@ -705,7 +705,7 @@ private fun WeightChangeDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         modifier = Modifier.clickSounds(),
-        containerColor = CleanColors.Background,
+        containerColor = CleanColors.Elevated,
         title = { Text("Save weight change?") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {

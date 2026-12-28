@@ -2,7 +2,7 @@
 // to talk to. Pages, scripts and data: network first, so updates arrive as soon as you are
 // online, with the cached copy when offline. Content-hashed files (.wasm) never change, so
 // they come from the cache first. Only this app's own origin is cached.
-const CACHE = 'cable-web-v2';
+const CACHE = 'trainer-plus-web-v3';
 const SHELL = ['./', 'index.html', 'pwa.js', 'native-ble.js', 'vitruvian.js', 'rest-worker.js', 'keepalive.wav', 'manifest.webmanifest',
   'exercise_dump.json', 'one_rep_max_map.json', 'fonts/symbols.ttf', 'icons/icon-192.png'];
 

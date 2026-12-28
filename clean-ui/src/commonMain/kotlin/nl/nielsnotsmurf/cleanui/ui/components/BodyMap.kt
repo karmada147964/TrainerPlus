@@ -112,7 +112,7 @@ fun BodyMap(
             val text = labels[name] ?: return@forEach
             if (name !in regions) return@forEach
             val fill = fills[name] ?: CleanColors.Line
-            val color = if (fill.luminance() < 0.42f) Color.White else CleanColors.Ink
+            val color = if (fill.luminance() < 0.42f) Color.White else CleanColors.OnInk
             val style = TextStyle(fontSize = fontSp, fontWeight = FontWeight.Bold, color = color)
             val maxWidth = (BodyMapShapes.labelWidths[name] ?: 30f) * k
             var layout = measurer.measure(text, style)

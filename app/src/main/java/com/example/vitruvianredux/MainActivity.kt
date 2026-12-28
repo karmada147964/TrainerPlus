@@ -43,8 +43,12 @@ class MainActivity : ComponentActivity() {
         // Volume buttons control the media stream, where the workout beeps play (also when nothing plays).
         volumeControlStream = AudioManager.STREAM_MUSIC
 
-        // Enable edge-to-edge display for proper Material 3 insets handling
+        // Enable edge-to-edge display with light status/nav bar icons for the dark Trainer+ theme
         WindowCompat.setDecorFitsSystemWindows(window, false)
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
 
         setContent {
             val mainViewModel: MainViewModel = hiltViewModel()

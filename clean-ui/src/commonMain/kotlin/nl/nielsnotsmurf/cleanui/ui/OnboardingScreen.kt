@@ -148,7 +148,7 @@ private fun Headline(title: String, body: String) {
 private fun Welcome() {
     CableMark(Modifier.size(72.dp))
     Spacer(Modifier.height(12.dp))
-    Headline("Welcome to Cable", "Train on your Vitruvian V-Form or Trainer+, straight from your phone.")
+    Headline("Welcome to Trainer+", "Control your Vitruvian machine straight from your phone.")
     Point("Up to 4 people", "Train together. Sets rotate between you.")
     Point("Loads from your 1RM", "Every exercise starts at a % of your own max.")
     Point("Live heart rate", "From your Garmin watch or a chest strap.")
@@ -298,7 +298,7 @@ internal fun HeartRateSteps() {
         "On your Garmin, open the controls menu (hold the top button) and tap Broadcast Heart Rate. " +
             "On older watches: Settings → Sensors and Accessories → Wrist Heart Rate → Broadcast Heart Rate.",
         "Keep the watch close to the phone. It keeps broadcasting until you stop it.",
-        "In Cable, go to Settings → Profiles and heart rate, tap ♥ on your profile and pick your watch.",
+        "In Trainer+, go to Settings → Profiles and heart rate, tap ♥ on your profile and pick your watch.",
         "A chest strap (Polar, Wahoo, Garmin HRM) works the same: put it on and pick it from the list."
     )
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {

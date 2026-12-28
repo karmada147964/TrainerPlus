@@ -74,7 +74,7 @@ fun DataScreen(
         val parsed = text?.let { PersonalData.decode(it) }
         when {
             text == null -> message = "That file couldn't be opened. Save it to your phone's Downloads and try again."
-            parsed == null -> message = "That file isn't a Cable data export or a Project Phoenix backup."
+            parsed == null -> message = "That file isn't a Trainer+ / Cable data export or a Project Phoenix backup."
             else -> { pending = parsed; message = null }
         }
     }
@@ -94,7 +94,7 @@ fun DataScreen(
                 busy = true
                 message = runCatching {
                     val text = PersonalData.encode(store.snapshot(), gateway.dataPlatform, gateway.exportData(), nowMillis())
-                    val saved = files.save("cable-data-${formatDate(nowMillis(), "yyyy-MM-dd")}.json", text)
+                    val saved = files.save("trainer-plus-data-${formatDate(nowMillis(), "yyyy-MM-dd")}.json", text)
                     if (saved) "Data exported." else null
                 }.getOrElse { "Export failed." }
                 busy = false
@@ -165,7 +165,7 @@ fun DataScreen(
                 busy = true
                 message = runCatching {
                     val today = formatDate(nowMillis(), "yyyy-MM-dd")
-                    if (files.save("cable-to-phoenix-$today.json", exportPhoenix(gateway, store, today))) "Exported for Project Phoenix." else null
+                    if (files.save("trainer-plus-to-phoenix-$today.json", exportPhoenix(gateway, store, today))) "Exported for Project Phoenix." else null
                 }.getOrElse { "Export failed." }
                 busy = false
             }
@@ -210,7 +210,7 @@ private suspend fun importPhoenix(gateway: TrainerGateway, store: CleanUiStore, 
     return when {
         !workoutsOk -> "Routines and 1RMs imported, but the workouts couldn't be saved."
         file.unknownExercises.isEmpty() -> "Project Phoenix data imported."
-        else -> "Project Phoenix data imported. Not in Cable, so left out of the routines: ${file.unknownExercises.joinToString(", ")}."
+        else -> "Project Phoenix data imported. Not in Trainer+, so left out of the routines: ${file.unknownExercises.joinToString(", ")}."
     }
 }
 

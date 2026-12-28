@@ -56,14 +56,14 @@ fun LargeSplashScreen(visible: Boolean) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Image(
                     painter = painterResource(id = R.drawable.ic_launcher_foreground),
-                    contentDescription = "Cable logo",
+                    contentDescription = "Trainer+ logo",
                     modifier = Modifier
                         .size(logoSize)
                         .scale(0.92f + 0.08f * progress.value)
                         .alpha(progress.value)
                 )
                 Text(
-                    text = "Cable",
+                    text = "Trainer+",
                     color = Color.White,
                     fontSize = 20.sp,
                     fontWeight = FontWeight.Light,
@@ -71,7 +71,7 @@ fun LargeSplashScreen(visible: Boolean) {
                     modifier = Modifier.alpha(progress.value)
                 )
                 Text(
-                    text = "for Vitruvian V-Form & Trainer+",
+                    text = "for Vitruvian",
                     color = Color.White.copy(alpha = 0.6f),
                     fontSize = 12.sp,
                     modifier = Modifier.alpha(progress.value)

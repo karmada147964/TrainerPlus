@@ -375,7 +375,7 @@ private fun jsStartKeepAliveAndMediaSession(nextExerciseName: String, durationSe
                 const title = nextExerciseName ? ('Rest · Up next: ' + nextExerciseName) : 'Rest timer';
                 navigator.mediaSession.metadata = new MediaMetadata({
                     title: title,
-                    artist: 'Cable',
+                    artist: 'Trainer+',
                     album: 'Vitruvian Trainer',
                     artwork: [{ src: 'icons/icon-192.png', sizes: '192x192', type: 'image/png' }]
                 });

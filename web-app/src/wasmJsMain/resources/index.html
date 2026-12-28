@@ -3,31 +3,31 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-    <meta name="theme-color" content="#ffffff">
+    <meta name="theme-color" content="#0c1017">
     <meta http-equiv="Content-Security-Policy"
           content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://raw.githubusercontent.com; media-src 'self'; connect-src 'self' https://cable-web.goatcounter.com https://raw.githubusercontent.com; font-src 'self' data:; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'">
     <meta name="referrer" content="no-referrer">
-    <title>Cable (web beta)</title>
+    <title>Trainer+</title>
     <link rel="manifest" href="manifest.webmanifest">
     <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
     <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="mobile-web-app-capable" content="yes">
-    <meta name="apple-mobile-web-app-title" content="Cable">
-    <meta name="apple-mobile-web-app-status-bar-style" content="default">
+    <meta name="apple-mobile-web-app-title" content="Trainer+">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <style>
-        html, body { margin: 0; height: 100%; background: #ffffff; overflow: hidden; }
+        html, body { margin: 0; height: 100%; background: #0c1017; overflow: hidden; }
         /* iPhone/iPad: keep content clear of the rounded corners, notch/Dynamic Island and home bar
            (env() is 0 on desktop and Android, so nothing changes there). On html, not body: Compose
            sizes its canvas to the body including padding, which pushed the bottom off the screen. */
         html { box-sizing: border-box; padding: env(safe-area-inset-top) env(safe-area-inset-right)
                env(safe-area-inset-bottom) env(safe-area-inset-left); }
         #loading { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
-                   font: 15px system-ui, sans-serif; color: #6b7280; }
+                   font: 15px system-ui, sans-serif; color: #94a3b8; }
     </style>
 </head>
 <body>
-<div id="loading">Loading Cable…</div>
+<div id="loading">Loading Trainer+…</div>
 <script src="pwa.js"></script>
 <script src="native-ble.js"></script>
 <script src="vitruvian.js"></script>

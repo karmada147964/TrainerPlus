@@ -220,7 +220,7 @@ private fun TourCard(
         Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(CleanColors.Background)
+            .background(CleanColors.Elevated)
             .padding(start = 18.dp, end = 10.dp, top = 16.dp, bottom = 8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {

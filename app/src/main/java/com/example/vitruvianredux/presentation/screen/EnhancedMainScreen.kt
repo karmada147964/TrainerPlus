@@ -145,9 +145,9 @@ fun EnhancedMainScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            // Subtitle - always show "Cable"
+                            // Subtitle - always show "Trainer+"
                             Text(
-                                text = "Cable",
+                                text = "Trainer+",
                                 style = MaterialTheme.typography.labelSmall.copy(
                                     brush = Brush.linearGradient(
                                         colors = listOf(
