@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -47,6 +48,8 @@ import nl.nielsnotsmurf.cleanui.sound.webNotificationPermission
 import nl.nielsnotsmurf.cleanui.theme.CleanColors
 import nl.nielsnotsmurf.cleanui.ui.components.PrimaryButton
 import nl.nielsnotsmurf.cleanui.ui.components.SectionLabel
+import nl.nielsnotsmurf.cleanui.ui.components.TrainerPlusMark
+import nl.nielsnotsmurf.cleanui.ui.components.TrainerPlusWordmark
 
 private const val INTRO_SEEN = "web_intro_seen"
 private const val BLUEFY_URL = "https://apps.apple.com/app/bluefy-web-ble-browser/id1492822055"
@@ -67,7 +70,10 @@ fun WebIntro(onDone: () -> Unit) {
             Modifier.widthIn(max = 560.dp).fillMaxWidth().padding(horizontal = 20.dp, vertical = 24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            Text("Trainer+", style = MaterialTheme.typography.headlineLarge)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                TrainerPlusMark(Modifier.size(44.dp))
+                TrainerPlusWordmark(style = MaterialTheme.typography.headlineLarge)
+            }
             Text(
                 "Your web app for Vitruvian workouts: profiles, custom exercises, supersets, 1RMs, history and live sets.",
                 style = MaterialTheme.typography.bodyLarge
@@ -211,7 +217,7 @@ fun WebDataExtras() {
                 onCheckedChange = null,
                 colors = SwitchDefaults.colors(
                     checkedTrackColor = CleanColors.Accent,
-                    checkedThumbColor = Color.White,
+                    checkedThumbColor = CleanColors.OnAccent,
                     uncheckedTrackColor = CleanColors.Elevated,
                     uncheckedBorderColor = CleanColors.Line,
                     uncheckedThumbColor = CleanColors.Muted
@@ -260,7 +266,7 @@ fun WebDataExtras() {
                 onCheckedChange = null,
                 colors = SwitchDefaults.colors(
                     checkedTrackColor = CleanColors.Accent,
-                    checkedThumbColor = Color.White,
+                    checkedThumbColor = CleanColors.OnAccent,
                     uncheckedTrackColor = CleanColors.Elevated,
                     uncheckedBorderColor = CleanColors.Line,
                     uncheckedThumbColor = CleanColors.Muted

@@ -24,7 +24,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.vitruvianredux.R
@@ -63,17 +66,18 @@ fun LargeSplashScreen(visible: Boolean) {
                         .alpha(progress.value)
                 )
                 Text(
-                    text = "Trainer+",
-                    color = Color.White,
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Light,
-                    letterSpacing = 4.sp,
+                    text = buildAnnotatedString {
+                        withStyle(SpanStyle(color = Color.White, fontWeight = FontWeight.Bold)) { append("Trainer") }
+                        withStyle(SpanStyle(color = Color(0xFF00E5FF), fontWeight = FontWeight.Black)) { append("+") }
+                    },
+                    fontSize = 28.sp,
+                    letterSpacing = (-0.5).sp,
                     modifier = Modifier.alpha(progress.value)
                 )
                 Text(
                     text = "for Vitruvian",
-                    color = Color.White.copy(alpha = 0.6f),
-                    fontSize = 12.sp,
+                    color = Color(0xFF8E98A8),
+                    fontSize = 13.sp,
                     modifier = Modifier.alpha(progress.value)
                 )
             }

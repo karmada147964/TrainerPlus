@@ -3,33 +3,40 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Trainer+ — Companion App for Vitruvian</title>
-<meta name="description" content="Trainer+ is a dark-themed companion web and Android app for Vitruvian machines with custom exercises, supersets, 1RM tracking, and offline backups.">
+<title>Trainer+ — Precision Companion App for Vitruvian</title>
+<meta name="description" content="Trainer+ is a dark-mode-first telemetry and workout companion app for Vitruvian machines with custom exercises, supersets, 1RM tracking, and offline backups.">
+<link rel="icon" href="app/icons/icon.svg" type="image/svg+xml">
 <style>
-:root{--bg:#0c1017;--surface:#151b26;--fg:#f3f6fa;--muted:#94a3b8;--line:#263042;--accent:#ff453a}
-body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
-main{max-width:680px;margin:0 auto;padding:48px 20px}
-.badge{display:inline-block;font-size:12px;font-weight:700;letter-spacing:1.2px;text-transform:uppercase;color:var(--accent);margin-bottom:8px}
-h1{font-size:34px;line-height:1.15;margin:0 0 14px}
+:root{--bg:#0f1115;--surface:#1a1f29;--fg:#ffffff;--muted:#8e98a8;--line:#2a3140;--cyan:#00e5ff;--coral:#ff4d6d}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.55 "Inter",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+main{max-width:720px;margin:0 auto;padding:48px 20px}
+.brand{display:flex;align-items:center;gap:14px;margin-bottom:20px}
+.brand img{width:56px;height:56px;border-radius:14px;border:1px solid var(--line)}
+.wordmark{font-size:34px;font-weight:700;letter-spacing:-0.02em}
+.wordmark .plus{color:var(--cyan)}
+h1{font-size:28px;line-height:1.2;letter-spacing:-0.02em;margin:0 0 12px}
 p{color:var(--muted)}
-.card{background:var(--surface);border:1px solid var(--line);border-radius:18px;padding:20px 22px;margin:24px 0}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:18px;padding:20px 24px;margin:24px 0}
 ul{margin:0;padding-left:20px;color:var(--fg)}
 li{margin:8px 0}
-.btn{display:inline-block;margin:8px 10px 0 0;padding:13px 22px;border-radius:999px;background:var(--accent);color:#fff;text-decoration:none;font-weight:700}
+.btn{display:inline-block;margin:8px 10px 0 0;padding:14px 26px;border-radius:9999px;background:var(--cyan);color:var(--bg);text-decoration:none;font-weight:700;box-shadow:0 0 20px rgba(0,229,255,0.3)}
 small{color:var(--muted)}
 </style>
 </head>
 <body>
 <main>
-<div class="badge">Trainer+</div>
-<h1>Train on your Vitruvian, your way.</h1>
-<p>Direct Bluetooth control in your browser or on Android — dark theme, offline-first, no account required.</p>
-<p><a class="btn" href="app/">Open Trainer+ Web App</a></p>
+<div class="brand">
+  <img src="app/icons/icon.svg" alt="Trainer+ logo">
+  <div class="wordmark">Trainer<span class="plus">+</span></div>
+</div>
+<h1>Precision telemetry and direct Bluetooth control.</h1>
+<p>Dark-mode-first workout companion for your Vitruvian machine — offline-first, no subscription, no cloud account.</p>
+<p><a class="btn" href="app/">Launch Trainer+ Web App</a></p>
 <div class="card">
 <ul>
 <li>Custom cable &amp; zero-load bodyweight exercises</li>
 <li>Supersets &amp; duplicate exercises in any routine</li>
-<li>Live weight adjustments with 1RM &amp; routine updates</li>
+<li>Live resistance telemetry with 1RM &amp; routine weight updates</li>
 <li>Background rest timer alerts &amp; local JSON backups</li>
 </ul>
 </div>

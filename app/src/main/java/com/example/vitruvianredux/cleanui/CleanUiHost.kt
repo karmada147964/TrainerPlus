@@ -161,37 +161,37 @@ private fun BluetoothPermissionPrompt(
     onContinueOffline: () -> Unit
 ) {
     Column(
-        modifier = Modifier.fillMaxSize().background(Color(0xFF0C1017)).padding(24.dp),
+        modifier = Modifier.fillMaxSize().background(Color(0xFF0F1115)).padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically)
     ) {
-        Text("Connect your trainer", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Color(0xFFF3F6FA))
+        Text("Connect your trainer", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Color.White)
         Text(
             "Trainer+ needs Bluetooth access to find and control your machine. Nothing leaves your phone.",
             fontSize = 16.sp,
-            color = Color(0xFF94A3B8)
+            color = Color(0xFF8E98A8)
         )
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 56.dp)
-                .clip(RoundedCornerShape(18.dp))
-                .background(Color(0xFFFF453A))
+                .heightIn(min = 54.dp)
+                .clip(RoundedCornerShape(50))
+                .background(Color(0xFF00E5FF))
                 .clickable(onClick = onAllow),
             contentAlignment = Alignment.Center
         ) {
-            Text("Allow Bluetooth", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+            Text("Allow Bluetooth", color = Color(0xFF0F1115), fontWeight = FontWeight.Bold, fontSize = 16.sp)
         }
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 52.dp)
                 .clip(RoundedCornerShape(16.dp))
-                .background(Color(0xFF151B26))
-                .border(1.5.dp, Color(0xFF263042), RoundedCornerShape(16.dp))
+                .background(Color(0xFF1A1F29))
+                .border(1.dp, Color(0xFF2A3140), RoundedCornerShape(16.dp))
                 .clickable(onClick = onContinueOffline),
             contentAlignment = Alignment.Center
         ) {
-            Text("Continue without trainer", color = Color(0xFFF3F6FA), fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+            Text("Continue without trainer", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
         }
     }
 }

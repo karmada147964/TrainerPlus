@@ -56,6 +56,8 @@ import nl.nielsnotsmurf.cleanui.ui.components.Dot
 import nl.nielsnotsmurf.cleanui.ui.components.LifterChip
 import nl.nielsnotsmurf.cleanui.ui.components.SectionLabel
 import nl.nielsnotsmurf.cleanui.ui.components.Tile
+import nl.nielsnotsmurf.cleanui.ui.components.TrainerPlusMark
+import nl.nielsnotsmurf.cleanui.ui.components.TrainerPlusWordmark
 import nl.nielsnotsmurf.cleanui.ui.tour.TourTargets
 import nl.nielsnotsmurf.cleanui.ui.tour.tourTarget
 import nl.nielsnotsmurf.cleanui.platform.DateFormatter
@@ -114,15 +116,14 @@ fun TodayScreen(
         item {
             Column(Modifier.fillMaxWidth().padding(top = 12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        "TRAINER+",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = CleanColors.AccentInk
-                    )
+                    TrainerPlusMark(Modifier.size(24.dp))
+                    TrainerPlusWordmark(style = MaterialTheme.typography.titleMedium)
                     Text(
                         "·  " + dayFormat.format(now).replaceFirstChar { it.titlecase() },
                         style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     if (heartRate != null) HeartRatePill(heartRate)
                 }
@@ -235,12 +236,14 @@ fun TodayScreen(
 
 @Composable
 private fun Card(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    val shape = RoundedCornerShape(18.dp)
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
+            .clip(shape)
             .background(CleanColors.Surface)
-            .padding(16.dp),
+            .border(1.dp, CleanColors.Line, shape)
+            .padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) { content() }
 }
@@ -403,18 +406,22 @@ private fun StandingRow(
 @Composable
 private fun SmallButton(text: String, filled: Boolean, onClick: () -> Unit) {
     val shape = RoundedCornerShape(50)
-    Text(
-        text,
-        style = MaterialTheme.typography.labelMedium,
-        color = if (filled) Color.White else CleanColors.Ink,
+    Box(
         modifier = Modifier
             .clip(shape)
             .background(if (filled) CleanColors.Accent else CleanColors.Elevated)
             .border(1.dp, if (filled) CleanColors.Accent else CleanColors.Line, shape)
             .clickable(role = Role.Button, onClick = onClick)
-            .heightIn(min = 44.dp)
-            .padding(horizontal = 14.dp, vertical = 9.dp)
-    )
+            .heightIn(min = 48.dp)
+            .padding(horizontal = 16.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text,
+            style = MaterialTheme.typography.labelMedium,
+            color = if (filled) CleanColors.OnAccent else CleanColors.Ink
+        )
+    }
 }
 
 private fun durationText(minutes: Long): String =

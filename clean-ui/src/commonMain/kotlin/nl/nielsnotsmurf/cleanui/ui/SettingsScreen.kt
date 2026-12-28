@@ -113,7 +113,7 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Box(Modifier.size(40.dp).clip(CircleShape).background(me.color), contentAlignment = Alignment.Center) {
-                        Text(me.name.take(1).uppercase(), color = Color.White, fontWeight = FontWeight.Bold)
+                        Text(me.name.take(1).uppercase(), color = CleanColors.on(me.color), fontWeight = FontWeight.Bold)
                     }
                     Column(Modifier.weight(1f)) {
                         Text(me.name, style = MaterialTheme.typography.titleMedium)
@@ -362,7 +362,7 @@ private fun Toggle(title: String, subtitle: String, checked: Boolean, onChange: 
             onCheckedChange = null,
             colors = SwitchDefaults.colors(
                 checkedTrackColor = CleanColors.Accent,
-                checkedThumbColor = Color.White,
+                checkedThumbColor = CleanColors.OnAccent,
                 uncheckedTrackColor = CleanColors.Elevated,
                 uncheckedBorderColor = CleanColors.Line,
                 uncheckedThumbColor = CleanColors.Muted

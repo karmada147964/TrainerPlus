@@ -180,7 +180,7 @@ fun AnalyticsScreen(
                     thumbColor = accent,
                     activeTrackColor = accent,
                     inactiveTrackColor = CleanColors.Line,
-                    activeTickColor = Color.White,
+                    activeTickColor = CleanColors.OnAccent.copy(alpha = 0.6f),
                     inactiveTickColor = CleanColors.Muted
                 )
             )

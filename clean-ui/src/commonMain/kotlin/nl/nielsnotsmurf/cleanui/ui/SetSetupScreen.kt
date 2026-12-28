@@ -359,9 +359,9 @@ private fun PresetBox(text: String, selected: Boolean, modifier: Modifier = Modi
     val shape = RoundedCornerShape(12.dp)
     Box(
         modifier = modifier
-            .heightIn(min = 44.dp)
+            .heightIn(min = 48.dp)
             .clip(shape)
-            .background(if (selected) CleanColors.AccentSoft else Color.Transparent)
+            .background(if (selected) CleanColors.AccentSoft else CleanColors.Surface)
             .border(1.dp, if (selected) CleanColors.Accent else CleanColors.Line, shape)
             .clickable(role = Role.RadioButton, onClick = onClick),
         contentAlignment = Alignment.Center
@@ -384,17 +384,23 @@ private fun LifterLoadCard(
     val shape = RoundedCornerShape(18.dp)
     Column(
         modifier = Modifier
-            .width(176.dp)
+            .width(184.dp)
             .clip(shape)
-            .border(1.5.dp, CleanColors.Line, shape)
-            .padding(14.dp),
+            .background(CleanColors.Surface)
+            .border(1.dp, CleanColors.Line, shape)
+            .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Dot(lifter.color)
             Text(lifter.name, style = MaterialTheme.typography.titleMedium)
         }
-        LoadText(loadText, cables, style = MaterialTheme.typography.displayMedium, color = lifter.color)
+        LoadText(
+            loadText,
+            cables,
+            style = MaterialTheme.typography.displayMedium.copy(fontFamily = CleanColors.TelemetryMono),
+            color = lifter.color
+        )
         Text(note, style = MaterialTheme.typography.bodySmall, maxLines = 1)
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             if (onTest != null) {
@@ -421,11 +427,13 @@ private fun LifterLoadCard(
 
 @Composable
 private fun NudgeKey(symbol: String, onClick: () -> Unit, modifier: Modifier) {
+    val shape = RoundedCornerShape(12.dp)
     Box(
         modifier = modifier
-            .heightIn(min = 44.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(CleanColors.Surface)
+            .heightIn(min = 48.dp)
+            .clip(shape)
+            .background(CleanColors.Elevated)
+            .border(1.dp, CleanColors.Line, shape)
             .clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {

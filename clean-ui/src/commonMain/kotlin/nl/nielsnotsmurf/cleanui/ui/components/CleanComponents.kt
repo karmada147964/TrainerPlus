@@ -49,14 +49,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -112,16 +120,117 @@ fun Dot(color: Color, size: Int = 9) {
     Box(Modifier.size(size.dp).clip(CircleShape).background(color))
 }
 
+/** Trainer+ interlocking geometric T+ monogram (cyan + white on obsidian), matching the app icon. */
+@Composable
+fun TrainerPlusMark(
+    modifier: Modifier = Modifier,
+    withFrame: Boolean = true,
+    accent: Color = CleanColors.Accent
+) {
+    val frameShape = RoundedCornerShape(22)
+    Box(
+        modifier = modifier
+            .then(
+                if (withFrame) Modifier
+                    .clip(frameShape)
+                    .background(CleanColors.Background)
+                    .border(1.dp, CleanColors.Line, frameShape)
+                else Modifier
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(Modifier.matchParentSize()) {
+            val u = size.width / 108f
+            val white = Color.White
+            // Top horizontal bar of T (cyan)
+            drawRect(accent, Offset(14.2f * u, 27.1f * u), Size(44.0f * u, 5.3f * u))
+            // Interlocking T stem + diagonal bridge + upper + (cyan)
+            val cyanMain = Path().apply {
+                moveTo(14.2f * u, 37.0f * u)
+                lineTo(35.4f * u, 37.0f * u)
+                lineTo(35.4f * u, 53.5f * u)
+                lineTo(45.2f * u, 46.4f * u)
+                lineTo(62.7f * u, 46.4f * u)
+                lineTo(62.7f * u, 27.1f * u)
+                lineTo(78.0f * u, 27.1f * u)
+                lineTo(78.0f * u, 46.4f * u)
+                lineTo(93.9f * u, 46.4f * u)
+                lineTo(93.9f * u, 51.7f * u)
+                lineTo(72.6f * u, 51.7f * u)
+                lineTo(72.6f * u, 32.4f * u)
+                lineTo(68.1f * u, 32.4f * u)
+                lineTo(68.1f * u, 51.7f * u)
+                lineTo(46.8f * u, 51.7f * u)
+                lineTo(35.4f * u, 60.0f * u)
+                lineTo(35.4f * u, 80.9f * u)
+                lineTo(30.0f * u, 80.9f * u)
+                lineTo(30.0f * u, 42.3f * u)
+                lineTo(14.2f * u, 42.3f * u)
+                close()
+            }
+            drawPath(cyanMain, accent)
+            // Upper inner white L under top bar
+            val whiteUpper = Path().apply {
+                moveTo(39.9f * u, 37.0f * u)
+                lineTo(58.2f * u, 37.0f * u)
+                lineTo(58.2f * u, 42.3f * u)
+                lineTo(45.3f * u, 42.3f * u)
+                lineTo(45.3f * u, 46.3f * u)
+                lineTo(39.9f * u, 50.2f * u)
+                close()
+            }
+            drawPath(whiteUpper, white)
+            // Lower interlocking white stem + lower + arch
+            val whiteLower = Path().apply {
+                moveTo(39.9f * u, 62.3f * u)
+                lineTo(47.6f * u, 56.3f * u)
+                lineTo(68.1f * u, 56.3f * u)
+                lineTo(68.1f * u, 75.5f * u)
+                lineTo(72.6f * u, 75.5f * u)
+                lineTo(72.6f * u, 56.3f * u)
+                lineTo(93.9f * u, 56.3f * u)
+                lineTo(93.9f * u, 61.6f * u)
+                lineTo(78.0f * u, 61.6f * u)
+                lineTo(78.0f * u, 80.9f * u)
+                lineTo(62.7f * u, 80.9f * u)
+                lineTo(62.7f * u, 61.6f * u)
+                lineTo(48.8f * u, 61.6f * u)
+                lineTo(45.3f * u, 64.2f * u)
+                lineTo(45.3f * u, 80.9f * u)
+                lineTo(39.9f * u, 80.9f * u)
+                close()
+            }
+            drawPath(whiteLower, white)
+        }
+    }
+}
+
+/** Trainer+ wordmark: crisp white "Trainer" with Electric Cyan "+". */
+@Composable
+fun TrainerPlusWordmark(
+    modifier: Modifier = Modifier,
+    style: TextStyle = MaterialTheme.typography.headlineLarge
+) {
+    Text(
+        text = buildAnnotatedString {
+            withStyle(SpanStyle(color = CleanColors.Ink, fontWeight = FontWeight.Bold)) { append("Trainer") }
+            withStyle(SpanStyle(color = CleanColors.AccentInk, fontWeight = FontWeight.Black)) { append("+") }
+        },
+        style = style,
+        modifier = modifier
+    )
+}
+
 @Composable
 fun LifterChip(lifter: UiLifter, selected: Boolean, onClick: () -> Unit) {
     val shape = RoundedCornerShape(50)
     Row(
         modifier = Modifier
             .clip(shape)
-            .background(if (selected) CleanColors.Ink else Color.Transparent)
+            .background(if (selected) CleanColors.Ink else CleanColors.Background)
             .border(1.dp, if (selected) CleanColors.Ink else CleanColors.Line, shape)
             .clickable(role = Role.Checkbox, onClick = onClick)
-            .heightIn(min = 44.dp)
+            .heightIn(min = 48.dp)
             .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -149,7 +258,7 @@ fun CleanFilterChip(text: String, selected: Boolean, onClick: () -> Unit) {
             .background(fill)
             .border(1.dp, edge, shape)
             .clickable(interactionSource = source, indication = LocalIndication.current, onClick = onClick)
-            .heightIn(min = 44.dp)
+            .heightIn(min = 48.dp)
             .padding(horizontal = 14.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -174,27 +283,46 @@ fun PrimaryButton(
         },
         label = "buttonFill"
     )
+    val shape = if (accent) RoundedCornerShape(50) else RoundedCornerShape(14.dp)
+    val glow = CleanColors.Glow
+    val showGlow = accent && enabled
     val source = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
             .fillMaxWidth()
             .pressScale(source, enabled && !loading)
-            .heightIn(min = 56.dp)
-            .clip(RoundedCornerShape(18.dp))
+            .then(
+                if (showGlow) Modifier
+                    .drawBehind {
+                        // Subtle Electric Cyan outer halo (0 0 20px rgba(0, 229, 255, 0.30))
+                        val pad = 4.dp.toPx()
+                        val cr = CornerRadius(size.height / 2f + pad, size.height / 2f + pad)
+                        drawRoundRect(
+                            color = glow.copy(alpha = 0.22f),
+                            topLeft = Offset(-pad, -pad),
+                            size = Size(size.width + pad * 2f, size.height + pad * 2f),
+                            cornerRadius = cr
+                        )
+                    }
+                    .shadow(14.dp, shape, ambientColor = glow.copy(alpha = 0.55f), spotColor = glow.copy(alpha = 0.55f))
+                else Modifier
+            )
+            .heightIn(min = 54.dp)
+            .clip(shape)
             .background(bg)
             .clickable(interactionSource = source, indication = LocalIndication.current, enabled = enabled && !loading, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         if (loading) {
             CircularProgressIndicator(
-                color = if (accent) Color.White else CleanColors.OnInk,
+                color = if (accent) CleanColors.OnAccent else CleanColors.OnInk,
                 strokeWidth = 2.dp,
                 modifier = Modifier.size(22.dp)
             )
         } else {
             val fg = when {
                 !enabled -> CleanColors.Muted
-                accent -> Color.White
+                accent -> CleanColors.OnAccent
                 else -> CleanColors.OnInk
             }
             Text(text, style = MaterialTheme.typography.labelLarge, color = fg)
@@ -213,9 +341,9 @@ fun GhostButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier
             .heightIn(min = 52.dp)
             .clip(shape)
             .background(CleanColors.Surface)
-            .border(1.5.dp, CleanColors.Line, shape)
+            .border(1.dp, CleanColors.Line, shape)
             .clickable(interactionSource = source, indication = LocalIndication.current, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 12.dp),
+            .padding(horizontal = 14.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(text, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
@@ -293,12 +421,12 @@ fun Tile(title: String, subtitle: String, onClick: () -> Unit, modifier: Modifie
     Column(
         modifier = modifier
             .pressScale(source)
-            .heightIn(min = 96.dp)
+            .heightIn(min = 104.dp)
             .clip(shape)
             .background(CleanColors.Surface)
             .border(1.dp, CleanColors.Line, shape)
             .clickable(interactionSource = source, indication = LocalIndication.current, role = Role.Button, onClick = onClick)
-            .padding(12.dp),
+            .padding(16.dp),
         verticalArrangement = Arrangement.SpaceBetween
     ) {
         Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
@@ -356,6 +484,7 @@ fun Stepper(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(16.dp))
                 .background(CleanColors.Surface)
+                .border(1.dp, CleanColors.Line, RoundedCornerShape(16.dp))
                 .padding(if (key < 48.dp) 4.dp else 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -367,8 +496,8 @@ fun Stepper(
                 contentAlignment = Alignment.Center
             ) {
                 // Shrink long values ("10", "102.5 lb") so they stay on one line in narrow rows.
-                val base = MaterialTheme.typography.headlineMedium
-                val fits = with(LocalDensity.current) { maxWidth.toPx() / (base.fontSize.toPx() * 0.62f) }
+                val base = MaterialTheme.typography.headlineMedium.copy(fontFamily = CleanColors.TelemetryMono, fontFeatureSettings = "tnum")
+                val fits = with(LocalDensity.current) { maxWidth.toPx() / (base.fontSize.toPx() * 0.65f) }
                 val style = if (value.length <= fits) base else base.copy(fontSize = base.fontSize * (fits / value.length).coerceIn(0.5f, 1f))
                 Text(
                     value,

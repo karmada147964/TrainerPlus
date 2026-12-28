@@ -17,6 +17,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.ui.input.pointer.pointerInput
@@ -59,15 +60,20 @@ import nl.nielsnotsmurf.cleanui.sound.Sfx
 import nl.nielsnotsmurf.cleanui.sound.clickSounds
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 import nl.nielsnotsmurf.cleanui.logic.LoadCalculator
 import nl.nielsnotsmurf.cleanui.logic.PendingWeightDecision
 import nl.nielsnotsmurf.cleanui.logic.TrainingStats
@@ -216,7 +222,12 @@ fun LiveWorkoutScreen(
     }
 
     // Bops and boops for what happens on the trainer (Settings › Workout beeps).
+    // Deduplicate phase transitions and suppress Sfx.REP on the final warmup / final target rep
+    // so two workout beeps never overlap at the end of a set or workout.
+    var lastPlayedPhase by remember { mutableStateOf<LivePhase?>(null) }
     LaunchedEffect(live.phase) {
+        if (live.phase == lastPlayedPhase) return@LaunchedEffect
+        lastPlayedPhase = live.phase
         when (live.phase) {
             LivePhase.LIFTING -> CleanSounds.play(Sfx.GO)
             LivePhase.SET_DONE -> CleanSounds.play(Sfx.SET_DONE)
@@ -228,7 +239,13 @@ fun LiveWorkoutScreen(
         if (live.phase == LivePhase.COUNTDOWN && live.countdown > 0) CleanSounds.play(Sfx.TICK)
     }
     LaunchedEffect(live.reps, live.warmupReps) {
-        if (live.phase == LivePhase.LIFTING && (live.reps > 0 || live.warmupReps > 0)) CleanSounds.play(Sfx.REP)
+        if (live.phase != LivePhase.LIFTING) return@LaunchedEffect
+        // Final warmup rep plays Sfx.WARMUP_DONE alone.
+        if (live.warmupDone && live.reps == 0) return@LaunchedEffect
+        // Final working rep of a targeted set plays Sfx.SET_DONE / Sfx.SUCCESS alone.
+        val target = live.targetReps
+        if (live.warmupDone && !live.amrap && target != null && live.reps >= target) return@LaunchedEffect
+        if (live.reps > 0 || live.warmupReps > 0) CleanSounds.play(Sfx.REP)
     }
     LaunchedEffect(live.warmupDone) {
         if (live.warmupDone && live.phase == LivePhase.LIFTING && live.warmupTarget > 0) CleanSounds.play(Sfx.WARMUP_DONE)
@@ -475,6 +492,7 @@ fun LiveWorkoutScreen(
         AlertDialog(
             onDismissRequest = { confirmStop = false },
             modifier = Modifier.clickSounds(),
+            containerColor = CleanColors.Elevated,
             title = { Text("End this workout?") },
             text = {
                 Text(
@@ -505,7 +523,11 @@ private fun PercentSlider(percent: Int, onPercent: (Int) -> Unit) {
             onValueChangeFinished = { onPercent(value.roundToInt()) },
             valueRange = 30f..100f,
             steps = 13,
-            colors = SliderDefaults.colors(thumbColor = CleanColors.Accent, activeTrackColor = CleanColors.Accent),
+            colors = SliderDefaults.colors(
+                thumbColor = CleanColors.Accent,
+                activeTrackColor = CleanColors.Accent,
+                inactiveTrackColor = CleanColors.Line
+            ),
             modifier = Modifier.weight(1f).padding(horizontal = 8.dp)
         )
         Text("${value.roundToInt()}%", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -522,7 +544,12 @@ private fun TopBar(live: LiveWorkout, heartRate: Int?, onClose: () -> Unit) {
             "✕",
             fontSize = 20.sp,
             color = CleanColors.Ink,
-            modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = onClose).padding(12.dp)
+            modifier = Modifier
+                .size(48.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .clickable(onClick = onClose)
+                .padding(12.dp),
+            textAlign = TextAlign.Center
         )
         Column(Modifier.weight(1f)) {
             Text(
@@ -564,7 +591,17 @@ private fun BigNumber(value: String, caption: String, color: Color = CleanColors
             },
             label = "number"
         ) { v ->
-            Text(v, fontSize = 128.sp, fontWeight = FontWeight.Bold, color = color, lineHeight = 128.sp, style = MaterialTheme.typography.displayLarge.copy(fontFeatureSettings = TABULAR))
+            Text(
+                v,
+                fontSize = 112.sp,
+                fontWeight = FontWeight.Bold,
+                color = color,
+                lineHeight = 112.sp,
+                style = MaterialTheme.typography.displayLarge.copy(
+                    fontFamily = CleanColors.TelemetryMono,
+                    fontFeatureSettings = TABULAR
+                )
+            )
         }
         Text(caption, style = MaterialTheme.typography.titleMedium, color = CleanColors.Muted)
     }
@@ -572,45 +609,136 @@ private fun BigNumber(value: String, caption: String, color: Color = CleanColors
 
 @Composable
 private fun Lifting(live: LiveWorkout, fmt: (Float) -> String, history: List<HistoryEntry>, cables: Int) {
+    val loadRatio = if (live.loadKg > 0.1f) (live.liveLoadKg / live.loadKg).coerceIn(0f, 1.35f) else 0f
+    val arcProgress by animateFloatAsState(
+        targetValue = when {
+            !live.warmupDone -> (live.warmupReps.toFloat() / live.warmupTarget.coerceAtLeast(1)).coerceIn(0f, 1f)
+            loadRatio > 0.05f -> (loadRatio / 1.2f).coerceIn(0f, 1f)
+            live.targetReps != null && live.targetReps > 0 -> (live.reps.toFloat() / live.targetReps).coerceIn(0f, 1f)
+            else -> 0.5f
+        },
+        animationSpec = tween(160),
+        label = "telemetryArc"
+    )
+    val peakZone = loadRatio >= 0.95f || live.autoStopSeconds != null
+    val arcColor = if (peakZone) {
+        lerp(CleanColors.Accent, CleanColors.Coral, ((loadRatio - 0.85f) / 0.35f).coerceIn(0.35f, 1f))
+    } else {
+        CleanColors.Accent
+    }
+    val track = CleanColors.Line
+    val surface = CleanColors.Surface
+
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
         Row(Modifier.weight(1f).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                if (live.warmupDone) {
-                    // The rep being lifted now, not the reps already done.
-                    val current = live.targetReps?.let { (live.reps + 1).coerceAtMost(it) } ?: (live.reps + 1)
-                    // The countdown sits on its own line below the number, never on top of it. Its
-                    // space is always kept, so the number doesn't move when the countdown starts.
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        BigNumber(current.toString(), live.targetReps?.let { "rep of $it" } ?: "rep")
-                        val stopIn = live.autoStopSeconds
-                        Text(
-                            "Stopping in ${stopIn ?: 5}s, the load lets go",
-                            Modifier.padding(top = 8.dp, start = 8.dp, end = 8.dp).alpha(if (stopIn != null) 1f else 0f),
-                            style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = TABULAR),
-                            color = CleanColors.Muted,
-                            textAlign = TextAlign.Center,
-                            minLines = 2,
-                            maxLines = 2
-                        )
+                // High-contrast 240° Trainer+ resistance telemetry arc around the active counter
+                Box(
+                    Modifier
+                        .size(224.dp)
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(surface)
+                        .border(1.dp, if (peakZone) CleanColors.Coral.copy(alpha = 0.55f) else track, RoundedCornerShape(24.dp))
+                        .padding(14.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Canvas(Modifier.fillMaxSize()) {
+                        val pad = 8.dp.toPx()
+                        val arcSize = Size(size.width - pad * 2, size.height - pad * 2)
+                        val tl = Offset(pad, pad)
+                        val stroke = Stroke(width = 8.dp.toPx(), cap = StrokeCap.Round)
+                        // Background track (240° sweep from 150° clockwise)
+                        drawArc(track, 150f, 240f, false, tl, arcSize, style = stroke)
+                        // Active telemetry sweep: Electric Cyan -> Alert Coral near peak/eccentric overload
+                        if (arcProgress > 0.01f) {
+                            drawArc(arcColor.copy(alpha = 0.22f), 150f, 240f * arcProgress, false, tl, arcSize, style = Stroke(width = 14.dp.toPx(), cap = StrokeCap.Round))
+                            drawArc(arcColor, 150f, 240f * arcProgress, false, tl, arcSize, style = stroke)
+                        }
+                        // Subtle radial dial ticks inside the gauge
+                        val rOuter = arcSize.width / 2f - 12.dp.toPx()
+                        val rInner = rOuter - 5.dp.toPx()
+                        val cx = size.width / 2f
+                        val cy = size.height / 2f
+                        for (i in 0..16) {
+                            val deg = 150.0 + (240.0 * i / 16.0)
+                            val rad = deg * PI / 180.0
+                            val tickColor = if (i / 16f <= arcProgress) arcColor.copy(alpha = 0.65f) else track
+                            drawLine(
+                                tickColor,
+                                Offset(cx + (rInner * cos(rad)).toFloat(), cy + (rInner * sin(rad)).toFloat()),
+                                Offset(cx + (rOuter * cos(rad)).toFloat(), cy + (rOuter * sin(rad)).toFloat()),
+                                strokeWidth = 1.5.dp.toPx(),
+                                cap = StrokeCap.Round
+                            )
+                        }
                     }
-                } else {
-                    val current = (live.warmupReps + 1).coerceAtMost(live.warmupTarget.coerceAtLeast(1))
-                    BigNumber(current.toString(), "Warm-up of ${live.warmupTarget}", CleanColors.Muted)
+                    if (live.warmupDone) {
+                        val current = live.targetReps?.let { (live.reps + 1).coerceAtMost(it) } ?: (live.reps + 1)
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                current.toString(),
+                                fontSize = 72.sp,
+                                fontWeight = FontWeight.Black,
+                                color = if (peakZone) CleanColors.Coral else CleanColors.AccentInk,
+                                lineHeight = 74.sp,
+                                style = MaterialTheme.typography.displayLarge.copy(
+                                    fontFamily = CleanColors.TelemetryMono,
+                                    fontFeatureSettings = TABULAR
+                                )
+                            )
+                            Text(
+                                live.targetReps?.let { "rep of $it" } ?: "rep",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = CleanColors.Muted
+                            )
+                            val stopIn = live.autoStopSeconds
+                            if (stopIn != null) {
+                                Text(
+                                    "Stopping in ${stopIn}s",
+                                    Modifier.padding(top = 4.dp),
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontFamily = CleanColors.TelemetryMono,
+                                        fontFeatureSettings = TABULAR
+                                    ),
+                                    color = CleanColors.Coral
+                                )
+                            }
+                        }
+                    } else {
+                        val current = (live.warmupReps + 1).coerceAtMost(live.warmupTarget.coerceAtLeast(1))
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                current.toString(),
+                                fontSize = 68.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = CleanColors.Muted,
+                                lineHeight = 70.sp,
+                                style = MaterialTheme.typography.displayLarge.copy(
+                                    fontFamily = CleanColors.TelemetryMono,
+                                    fontFeatureSettings = TABULAR
+                                )
+                            )
+                            Text("Warm-up of ${live.warmupTarget}", style = MaterialTheme.typography.labelMedium, color = CleanColors.Muted)
+                        }
+                    }
                 }
             }
             // What the cables pull right now, big enough to read from the handles.
-            // Its width is fixed to the widest load ("888.8 kg"), so a load that changes between
-            // "46 kg" and "46.5 kg" (Echo) doesn't resize the rep box and make the rep number jump.
             Column(Modifier.padding(horizontal = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                val loadStyle = MaterialTheme.typography.displaySmall.copy(fontWeight = FontWeight.Bold, fontFeatureSettings = TABULAR)
+                val loadStyle = MaterialTheme.typography.displaySmall.copy(
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = CleanColors.TelemetryMono,
+                    fontFeatureSettings = TABULAR
+                )
                 val liveLoad = fmt(live.liveLoadKg)
+                val loadColor = if (peakZone) CleanColors.Coral else CleanColors.Ink
                 Box(contentAlignment = Alignment.Center) {
                     LoadText("888.8" + liveLoad.dropWhile { it != ' ' }, cables, style = loadStyle, modifier = Modifier.alpha(0f))
-                    LoadText(liveLoad, cables, style = loadStyle)
+                    LoadText(liveLoad, cables, style = loadStyle, color = loadColor)
                 }
                 Text("pulling now", style = MaterialTheme.typography.labelMedium, color = CleanColors.Muted)
             }
-            PositionBar(live.position)
+            PositionBar(live.position, peakZone = peakZone)
         }
         Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Stat("Set load", fmt(live.loadKg), Modifier.weight(1f), cables)
@@ -619,18 +747,18 @@ private fun Lifting(live: LiveWorkout, fmt: (Float) -> String, history: List<His
     }
 }
 
-/** How high the handles are in the learned rep range. Hidden until the range is learned. */
+/** How high the handles are in the learned rep range. Transitions from cyan to coral near peak load. */
 @Composable
-private fun PositionBar(position: Float?) {
+private fun PositionBar(position: Float?, peakZone: Boolean = false) {
     val p by animateFloatAsState(position ?: 0f, tween(120), label = "position")
-    val accent = CleanColors.Accent
+    val active = if (peakZone || p > 0.88f) CleanColors.Coral else CleanColors.Accent
     val track = CleanColors.Line
     Box(Modifier.width(10.dp).fillMaxHeight(0.7f)) {
         if (position != null) {
             Canvas(Modifier.fillMaxSize()) {
                 val x = size.width / 2
                 drawLine(track, Offset(x, 0f), Offset(x, size.height), strokeWidth = size.width, cap = StrokeCap.Round)
-                drawLine(accent, Offset(x, size.height), Offset(x, size.height * (1 - p)), strokeWidth = size.width, cap = StrokeCap.Round)
+                drawLine(active, Offset(x, size.height), Offset(x, size.height * (1 - p)), strokeWidth = size.width, cap = StrokeCap.Round)
             }
         }
     }
@@ -655,12 +783,13 @@ private fun BodyweightLifting(
                 tween(250),
                 label = "bwTimer"
             )
-            val accent = CleanColors.Accent
+            val accent = if (remaining in 1..3) CleanColors.Coral else CleanColors.Accent
             val track = CleanColors.Line
             Box(Modifier.size(240.dp), contentAlignment = Alignment.Center) {
                 Canvas(Modifier.fillMaxSize()) {
                     val stroke = Stroke(width = 8.dp.toPx(), cap = StrokeCap.Round)
                     drawArc(track, 0f, 360f, false, style = stroke)
+                    drawArc(accent.copy(alpha = 0.22f), -90f, 360f * progress, false, style = Stroke(width = 14.dp.toPx(), cap = StrokeCap.Round))
                     drawArc(accent, -90f, 360f * progress, false, style = stroke)
                 }
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -668,7 +797,11 @@ private fun BodyweightLifting(
                         formatClock(remaining),
                         fontSize = 56.sp,
                         fontWeight = FontWeight.Bold,
-                        style = MaterialTheme.typography.displayLarge.copy(fontFeatureSettings = TABULAR)
+                        color = if (remaining in 1..3) CleanColors.Coral else CleanColors.Ink,
+                        style = MaterialTheme.typography.displayLarge.copy(
+                            fontFamily = CleanColors.TelemetryMono,
+                            fontFeatureSettings = TABULAR
+                        )
                     )
                     Text("Bodyweight", color = CleanColors.Muted)
                 }
@@ -783,14 +916,35 @@ private fun Averages(live: LiveWorkout, fmt: (Float) -> String, history: List<Hi
 
 @Composable
 private fun Stat(label: String, value: String, modifier: Modifier = Modifier, cables: Int? = null) {
+    val shape = RoundedCornerShape(16.dp)
     Column(
-        modifier.clip(RoundedCornerShape(16.dp)).background(CleanColors.Surface).padding(horizontal = 12.dp, vertical = 10.dp)
+        modifier
+            .clip(shape)
+            .background(CleanColors.Surface)
+            .border(1.dp, CleanColors.Line, shape)
+            .padding(horizontal = 14.dp, vertical = 12.dp)
     ) {
         Text(label, style = MaterialTheme.typography.labelSmall, color = CleanColors.Muted)
         if (cables != null && value != "–") {
-            LoadText(value, cables, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold))
+            LoadText(
+                value,
+                cables,
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = CleanColors.TelemetryMono,
+                    fontFeatureSettings = TABULAR
+                )
+            )
         } else {
-            Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            Text(
+                value,
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = CleanColors.TelemetryMono,
+                    fontFeatureSettings = TABULAR
+                ),
+                maxLines = 1
+            )
         }
     }
 }
@@ -803,7 +957,8 @@ private fun Resting(live: LiveWorkout) {
     val progress by animateFloatAsState(
         if (total > 0) live.restSeconds.toFloat() / total else 0f, tween(900), label = "rest"
     )
-    val accent = CleanColors.Accent
+    val finalCountdown = live.restSeconds in 1..3
+    val accent = if (finalCountdown) CleanColors.Coral else CleanColors.Accent
     val track = CleanColors.Line
     Column(
         Modifier.verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
@@ -814,10 +969,20 @@ private fun Resting(live: LiveWorkout) {
             Canvas(Modifier.fillMaxSize()) {
                 val stroke = Stroke(width = 8.dp.toPx(), cap = StrokeCap.Round)
                 drawArc(track, 0f, 360f, false, style = stroke)
+                drawArc(accent.copy(alpha = 0.22f), -90f, 360f * progress, false, style = Stroke(width = 14.dp.toPx(), cap = StrokeCap.Round))
                 drawArc(accent, -90f, 360f * progress, false, style = stroke)
             }
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(formatClock(live.restSeconds), fontSize = 56.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    formatClock(live.restSeconds),
+                    fontSize = 56.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (finalCountdown) CleanColors.Coral else CleanColors.Ink,
+                    style = MaterialTheme.typography.displayLarge.copy(
+                        fontFamily = CleanColors.TelemetryMono,
+                        fontFeatureSettings = TABULAR
+                    )
+                )
                 Text(if (live.isTransitionRest) "Switch exercises" else "Rest", color = CleanColors.Muted)
             }
         }
@@ -917,11 +1082,16 @@ private fun Finished(
         Box(
             Modifier.size(88.dp).clip(RoundedCornerShape(44.dp)).background(CleanColors.Accent),
             contentAlignment = Alignment.Center
-        ) { Text("✓", color = Color.White, fontSize = 40.sp) }
+        ) { Text("✓", color = CleanColors.OnAccent, fontSize = 40.sp, fontWeight = FontWeight.Bold) }
         Text("Nice work", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         if (saveToRoutine != null) {
             Column(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(CleanColors.Surface).padding(14.dp),
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(CleanColors.Surface)
+                    .border(1.dp, CleanColors.Line, RoundedCornerShape(18.dp))
+                    .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text("You changed weights or reps during this workout.", style = MaterialTheme.typography.bodyMedium)

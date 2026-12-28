@@ -34,6 +34,5 @@ test_output.txt
 /store/out/
 
 __pycache__/
-
 node_modules/
 package-lock.json

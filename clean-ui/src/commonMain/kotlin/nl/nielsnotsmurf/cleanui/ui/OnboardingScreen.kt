@@ -56,6 +56,8 @@ import nl.nielsnotsmurf.cleanui.ui.components.PrimaryButton
 import nl.nielsnotsmurf.cleanui.ui.components.rememberScreenLockCheck
 import nl.nielsnotsmurf.cleanui.ui.components.SectionLabel
 import nl.nielsnotsmurf.cleanui.ui.components.PlatformBackHandler
+import nl.nielsnotsmurf.cleanui.ui.components.TrainerPlusMark
+import nl.nielsnotsmurf.cleanui.ui.components.TrainerPlusWordmark
 
 private enum class OnboardingPage { WELCOME, ACCOUNT, PIN, HEART_RATE, TOUR }
 
@@ -146,9 +148,17 @@ private fun Headline(title: String, body: String) {
 
 @Composable
 private fun Welcome() {
-    CableMark(Modifier.size(72.dp))
-    Spacer(Modifier.height(12.dp))
-    Headline("Welcome to Trainer+", "Control your Vitruvian machine straight from your phone.")
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        TrainerPlusMark(Modifier.size(64.dp))
+        TrainerPlusWordmark(style = MaterialTheme.typography.headlineLarge)
+    }
+    Spacer(Modifier.height(14.dp))
+    Text(
+        "Control your Vitruvian machine straight from your phone.",
+        style = MaterialTheme.typography.bodyLarge,
+        color = CleanColors.Muted,
+        modifier = Modifier.padding(bottom = 16.dp)
+    )
     Point("Up to 4 people", "Train together. Sets rotate between you.")
     Point("Loads from your 1RM", "Every exercise starts at a % of your own max.")
     Point("Live heart rate", "From your Garmin watch or a chest strap.")
@@ -237,7 +247,7 @@ internal fun AccountRow(lifter: UiLifter, selected: Boolean, hasPin: Boolean, on
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Box(Modifier.size(40.dp).clip(CircleShape).background(lifter.color), contentAlignment = Alignment.Center) {
-            Text(lifter.name.take(1).uppercase(), color = Color.White, fontWeight = FontWeight.Bold)
+            Text(lifter.name.take(1).uppercase(), color = CleanColors.on(lifter.color), fontWeight = FontWeight.Bold)
         }
         Text(lifter.name, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
         if (hasPin) Icon(Icons.Filled.Lock, contentDescription = "Has a PIN", tint = CleanColors.Muted, modifier = Modifier.size(18.dp))
@@ -373,22 +383,5 @@ fun LockScreen(
                 PrimaryButton("Continue as ${chosen.name}", onClick = { onSignIn(chosen.id) }, accent = true)
             }
         }
-    }
-}
-
-
-/** The Cable mark: a cable wrapped round a pulley, pulled taut to a red handle (same shape as the launcher icon). */
-@Composable
-private fun CableMark(modifier: Modifier = Modifier) {
-    val ink = CleanColors.Ink
-    val accent = CleanColors.Accent
-    Canvas(modifier) {
-        val u = size.width / 108f
-        val stroke = Stroke(width = 7f * u, cap = StrokeCap.Round)
-        drawArc(ink, startAngle = 90f, sweepAngle = 225f, useCenter = false,
-            topLeft = Offset(30f * u, 34f * u), size = Size(32f * u, 32f * u), style = stroke)
-        drawLine(ink, Offset(46f * u, 66f * u), Offset(76f * u, 66f * u), 7f * u, StrokeCap.Round)
-        drawCircle(ink, radius = 3.5f * u, center = Offset(46f * u, 50f * u))
-        drawLine(accent, Offset(82f * u, 56f * u), Offset(82f * u, 76f * u), 7f * u, StrokeCap.Round)
     }
 }

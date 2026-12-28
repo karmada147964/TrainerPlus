@@ -245,7 +245,7 @@ private fun TourCard(
                     .padding(horizontal = 20.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Text(if (isLast) "Done" else "Next", color = Color.White, fontWeight = FontWeight.Bold)
+                Text(if (isLast) "Done" else "Next", color = CleanColors.OnAccent, fontWeight = FontWeight.Bold)
             }
         }
     }

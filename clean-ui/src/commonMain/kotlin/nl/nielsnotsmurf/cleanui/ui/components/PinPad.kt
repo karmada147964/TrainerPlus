@@ -96,7 +96,11 @@ fun PinPad(
                                 Icon(Icons.AutoMirrored.Outlined.Backspace, contentDescription = null, tint = CleanColors.Ink)
                             }
                             "ok" -> PadKey(enabled && PinLock.isValid(pin), "Done", filled = true, onClick = { onSubmit(pin) }) {
-                                Icon(Icons.Filled.Check, contentDescription = null, tint = Color.White)
+                                Icon(
+                                    Icons.Filled.Check,
+                                    contentDescription = null,
+                                    tint = if (enabled && PinLock.isValid(pin)) CleanColors.OnAccent else CleanColors.Muted
+                                )
                             }
                             else -> PadKey(enabled && pin.length < PinLock.MAX_LENGTH, key, onClick = { pin += key }) {
                                 Text(key, fontSize = 24.sp, fontWeight = FontWeight.SemiBold, color = CleanColors.Ink)

@@ -62,10 +62,10 @@ fun WorkoutBuilderCard(
         modifier = modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(Brush.linearGradient(listOf(CleanColors.Elevated, CleanColors.Surface, CleanColors.AccentSoft)))
-            .border(1.5.dp, CleanColors.Glow.copy(alpha = 0.45f), shape)
-            .padding(18.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .background(Brush.linearGradient(listOf(CleanColors.Surface, CleanColors.Surface, CleanColors.AccentSoft)))
+            .border(1.dp, CleanColors.Glow.copy(alpha = 0.42f), shape)
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Text("BUILD A WORKOUT", style = MaterialTheme.typography.labelSmall, color = CleanColors.AccentInk)
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -101,7 +101,7 @@ fun WorkoutBuilderCard(
             Modifier
                 .fillMaxWidth()
                 .heightIn(min = 52.dp)
-                .clip(RoundedCornerShape(16.dp))
+                .clip(RoundedCornerShape(50))
                 .background(if (ready) CleanColors.Accent else CleanColors.Line)
                 .clickable(enabled = ready, role = Role.Button) { onBuild(BODY_REGIONS.filter { it in selected }, minutes) },
             contentAlignment = Alignment.Center
@@ -109,7 +109,7 @@ fun WorkoutBuilderCard(
             Text(
                 if (ready) "Build my workout" else "Pick one or more groups",
                 style = MaterialTheme.typography.labelLarge,
-                color = if (ready) Color.White else CleanColors.Muted
+                color = if (ready) CleanColors.OnAccent else CleanColors.Muted
             )
         }
     }
@@ -121,10 +121,10 @@ private fun DarkChip(text: String, selected: Boolean, onClick: () -> Unit) {
     Box(
         Modifier
             .clip(shape)
-            .background(if (selected) CleanColors.Ink else CleanColors.Background.copy(alpha = 0.55f))
+            .background(if (selected) CleanColors.Ink else CleanColors.Background)
             .border(1.dp, if (selected) CleanColors.Ink else CleanColors.Line, shape)
             .clickable(role = Role.Button, onClick = onClick)
-            .heightIn(min = 44.dp)
+            .heightIn(min = 48.dp)
             .padding(horizontal = 14.dp),
         contentAlignment = Alignment.Center
     ) {

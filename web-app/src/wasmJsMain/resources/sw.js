@@ -2,9 +2,9 @@
 // to talk to. Pages, scripts and data: network first, so updates arrive as soon as you are
 // online, with the cached copy when offline. Content-hashed files (.wasm) never change, so
 // they come from the cache first. Only this app's own origin is cached.
-const CACHE = 'trainer-plus-web-v3';
+const CACHE = 'trainer-plus-web-v4';
 const SHELL = ['./', 'index.html', 'pwa.js', 'native-ble.js', 'vitruvian.js', 'rest-worker.js', 'keepalive.wav', 'manifest.webmanifest',
-  'exercise_dump.json', 'one_rep_max_map.json', 'fonts/symbols.ttf', 'icons/icon-192.png'];
+  'exercise_dump.json', 'one_rep_max_map.json', 'fonts/symbols.ttf', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));

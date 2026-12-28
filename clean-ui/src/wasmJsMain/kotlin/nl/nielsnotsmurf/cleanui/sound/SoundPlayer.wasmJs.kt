@@ -36,14 +36,19 @@ private fun ensureWebAudioHooks() {
         val cue = activeCue ?: return@onBeepLead
         if (cue.sessionId != sid || cue.beeped) return@onBeepLead
         // If AudioContext stayed suspended or drifted, play the lead cue directly on worker wake.
-        if (jsNeedsWorkerAudioFallback(cue.endsAtMs)) {
+        if (jsNeedsWorkerAudioFallback()) {
             cue.beeped = true
             playPcm(cue.sfx, cue.render)
         } else {
-            // Re-anchor if AudioContext clock drifted > 300ms while backgrounded.
+            // Re-anchor only if the scheduled cue hasn't started yet and drifted > 300ms.
             bufferFor(cue.sfx, cue.render)?.let { buf ->
                 val delaySec = ((cue.endsAtMs - jsNow()) / 1000.0) - (cue.beepLeadMs / 1000.0)
-                if (delaySec >= -0.25) jsRescheduleIfDrifted(buf, delaySec.coerceAtLeast(0.0))
+                if (delaySec >= 0.05) {
+                    jsRescheduleIfDrifted(buf, delaySec) {
+                        val c = activeCue
+                        if (c != null && c.sessionId == sid) c.beeped = true
+                    }
+                }
             }
         }
     }
@@ -53,9 +58,11 @@ private fun ensureWebAudioHooks() {
         if (cue.sessionId != sid) return@onExpired
         if (!cue.beeped) {
             cue.beeped = true
-            if (overdueMs <= 10_000) {
+            // Only play fallback REST_OVER if the scheduled audio-clock cue isn't already playing.
+            // (Sfx.REST_END ends ~500ms AFTER endsAtMs, so onended fires slightly after onExpired.)
+            if (!jsIsQueuedAudioActive() && overdueMs <= 10_000) {
+                jsCancelAudioClockOnly()
                 playPcm(Sfx.REST_OVER) {
-                    // Use the scheduled cue's audio if it was already REST_OVER; else trigger CleanSounds.
                     if (cue.sfx == Sfx.REST_OVER) cue.render() else renderFallbackRestOver()
                 }
             }
@@ -72,11 +79,14 @@ private fun ensureWebAudioHooks() {
         val cue = activeCue ?: return@onVisible
         val remainingMs = cue.endsAtMs - jsNow()
         if (remainingMs <= 0.0) {
-            jsCancelAudioClockOnly()
+            val alreadyPlaying = jsIsQueuedAudioActive()
+            if (!alreadyPlaying) {
+                jsCancelAudioClockOnly()
+            }
             if (!cue.beeped) {
                 cue.beeped = true
-                // Anti-zombie-beep: if overdue <= 10s play single short chime; if > 10s stay silent.
-                if (-remainingMs <= 10_000.0) {
+                // Anti-zombie-beep: if overdue <= 10s and audio clock wasn't playing, play one short chime.
+                if (!alreadyPlaying && -remainingMs <= 10_000.0) {
                     playPcm(Sfx.REST_OVER) {
                         if (cue.sfx == Sfx.REST_OVER) cue.render() else renderFallbackRestOver()
                     }
@@ -86,8 +96,14 @@ private fun ensureWebAudioHooks() {
             activeCue = null
         } else if (!cue.beeped) {
             val startInSec = (remainingMs - cue.beepLeadMs) / 1000.0
-            bufferFor(cue.sfx, cue.render)?.let { buf ->
-                jsRescheduleIfDrifted(buf, startInSec.coerceAtLeast(0.0))
+            if (startInSec >= 0.05) {
+                bufferFor(cue.sfx, cue.render)?.let { buf ->
+                    val sid = cue.sessionId
+                    jsRescheduleIfDrifted(buf, startInSec) {
+                        val c = activeCue
+                        if (c != null && c.sessionId == sid) c.beeped = true
+                    }
+                }
             }
         }
     }
@@ -158,7 +174,8 @@ private fun bufferFor(sfx: Sfx, render: () -> ShortArray): JsAny? = buffers[sfx]
 internal actual fun playPcm(sfx: Sfx, render: () -> ShortArray) {
     runCatching {
         ensureWebAudioHooks()
-        bufferFor(sfx, render)?.let { jsPlay(it) }
+        val isWorkoutSfx = sfx != Sfx.TAP && sfx != Sfx.NAV
+        bufferFor(sfx, render)?.let { jsPlay(it, isWorkoutSfx) }
     }
 }
 
@@ -280,14 +297,24 @@ private fun jsChannel(buffer: JsAny): JsAny = js("buffer.getChannelData(0)")
 
 private fun jsSetSample(channel: JsAny, index: Int, value: Double): Unit = js("{ channel[index] = value; }")
 
-private fun jsPlay(buffer: JsAny): Unit = js(
+private fun jsPlay(buffer: JsAny, isWorkoutSfx: Boolean): Unit = js(
     """{
         const c = window.__cleanUiAudio;
         if (!c) return;
         if (c.state === 'suspended') c.resume().catch(() => {});
+        if (isWorkoutSfx && window.__cleanUiActiveWorkoutSfx) {
+            try { window.__cleanUiActiveWorkoutSfx.stop(); } catch (e) {}
+            window.__cleanUiActiveWorkoutSfx = null;
+        }
         const s = c.createBufferSource();
         s.buffer = buffer;
         s.connect(c.destination);
+        if (isWorkoutSfx) {
+            window.__cleanUiActiveWorkoutSfx = s;
+            s.onended = () => {
+                if (window.__cleanUiActiveWorkoutSfx === s) window.__cleanUiActiveWorkoutSfx = null;
+            };
+        }
         s.start();
     }"""
 )
@@ -315,26 +342,44 @@ private fun jsPlayAt(buffer: JsAny, delaySeconds: Double, onFired: () -> Unit): 
     }"""
 )
 
-private fun jsRescheduleIfDrifted(buffer: JsAny, delaySeconds: Double): Unit = js(
+private fun jsRescheduleIfDrifted(buffer: JsAny, delaySeconds: Double, onFired: () -> Unit): Unit = js(
     """{
         const c = window.__cleanUiAudio;
         if (!c) return;
         if (c.state === 'suspended') c.resume().catch(() => {});
         const expected = c.currentTime + Math.max(0, delaySeconds);
         const prev = window.__cleanUiQueuedTargetAudioTime || 0;
+        // Never cancel and replay a cue that has already begun (or is within 150ms of starting).
+        if (window.__cleanUiQueued && c.currentTime >= prev - 0.15) return;
         if (!window.__cleanUiQueued || Math.abs(expected - prev) > 0.3) {
             if (window.__cleanUiQueued) { try { window.__cleanUiQueued.stop(); } catch (e) {} }
             const s = c.createBufferSource();
             s.buffer = buffer;
             s.connect(c.destination);
             window.__cleanUiQueuedTargetAudioTime = expected;
+            s.onended = () => {
+                if (window.__cleanUiQueued === s) {
+                    window.__cleanUiQueued = null;
+                    onFired();
+                }
+            };
             s.start(expected);
             window.__cleanUiQueued = s;
         }
     }"""
 )
 
-private fun jsNeedsWorkerAudioFallback(endsAtMs: Double): Boolean = js(
+private fun jsIsQueuedAudioActive(): Boolean = js(
+    """(() => {
+        const c = window.__cleanUiAudio;
+        if (!c || c.state !== 'running' || !window.__cleanUiQueued) return false;
+        const target = window.__cleanUiQueuedTargetAudioTime || 0;
+        // True when the audio clock has actually reached (or is within 0.5s of) the scheduled cue.
+        return c.currentTime >= target - 0.5;
+    })()"""
+)
+
+private fun jsNeedsWorkerAudioFallback(): Boolean = js(
     """(() => {
         const c = window.__cleanUiAudio;
         if (!c) return true;

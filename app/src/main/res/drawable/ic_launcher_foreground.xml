@@ -1,21 +1,26 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Cable mark: a cable wrapped round a pulley, pulled taut to a red handle, inside the 72dp safe zone -->
+<!-- Trainer+ interlocking geometric T+ monogram centered inside the 72dp adaptive safe zone -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path
-        android:strokeColor="#FFFFFF"
-        android:strokeWidth="7"
-        android:strokeLineCap="round"
-        android:pathData="M57.31,38.69 A16,16 0 1,0 46,66 L76,66" />
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M46,50 m-3.5,0 a3.5,3.5 0 1,0 7,0 a3.5,3.5 0 1,0 -7,0" />
-    <path
-        android:strokeColor="#E5252A"
-        android:strokeWidth="7"
-        android:strokeLineCap="round"
-        android:pathData="M82,56 L82,76" />
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:scaleX="0.76"
+        android:scaleY="0.76">
+        <path
+            android:fillColor="#00E5FF"
+            android:pathData="M14.2,27.1 H58.2 V32.4 H14.2 Z" />
+        <path
+            android:fillColor="#00E5FF"
+            android:pathData="M14.2,37.0 H35.4 V53.5 L45.2,46.4 H62.7 V27.1 H78.0 V46.4 H93.9 V51.7 H72.6 V32.4 H68.1 V51.7 H46.8 L35.4,60.0 V80.9 H30.0 V42.3 H14.2 Z" />
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M39.9,37.0 H58.2 V42.3 H45.3 V46.3 L39.9,50.2 Z" />
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M39.9,62.3 L47.6,56.3 H68.1 V75.5 H72.6 V56.3 H93.9 V61.6 H78.0 V80.9 H62.7 V61.6 H48.8 L45.3,64.2 V80.9 H39.9 Z" />
+    </group>
 </vector>

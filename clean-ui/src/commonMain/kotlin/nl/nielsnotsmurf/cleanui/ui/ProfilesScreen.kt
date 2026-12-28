@@ -98,7 +98,7 @@ fun ProfilesScreen(
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Box(Modifier.size(40.dp).clip(CircleShape).background(l.color), contentAlignment = Alignment.Center) {
-                            Text(l.name.take(1).uppercase(), color = Color.White, fontWeight = FontWeight.Bold)
+                            Text(l.name.take(1).uppercase(), color = CleanColors.on(l.color), fontWeight = FontWeight.Bold)
                         }
                         Column(Modifier.weight(1f)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {

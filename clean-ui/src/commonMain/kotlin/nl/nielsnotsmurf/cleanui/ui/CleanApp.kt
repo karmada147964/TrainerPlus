@@ -742,7 +742,7 @@ private fun ScreenTitle(text: String, onBack: (() -> Unit)?) {
 
 @Composable
 private fun TabBar(currentRoute: String?, onSelect: (String) -> Unit) {
-    Column(Modifier.fillMaxWidth().background(CleanColors.Surface)) {
+    Column(Modifier.fillMaxWidth().background(CleanColors.Background)) {
         HorizontalDivider(color = CleanColors.Line)
         Row(Modifier.fillMaxWidth().padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
             TABS.forEach { tab ->
@@ -782,7 +782,7 @@ private fun TabBar(currentRoute: String?, onSelect: (String) -> Unit) {
 /** The tabs as a rail down the left side, for wide screens. */
 @Composable
 private fun TabRail(currentRoute: String?, onSelect: (String) -> Unit) {
-    Row(Modifier.fillMaxHeight().background(CleanColors.Surface)) {
+    Row(Modifier.fillMaxHeight().background(CleanColors.Background)) {
         Column(
             Modifier.fillMaxHeight().width(88.dp).padding(vertical = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -834,21 +834,21 @@ private fun TrainButton(tab: Tab, selected: Boolean, modifier: Modifier, raised:
                 .offset(y = if (raised) (-12).dp else 0.dp)
                 .size(58.dp)
                 .shadow(
-                    if (selected) 10.dp else 4.dp,
+                    if (selected) 14.dp else 4.dp,
                     CircleShape,
                     ambientColor = CleanColors.Glow,
                     spotColor = CleanColors.Glow
                 )
                 .clip(CircleShape)
                 .background(if (selected) CleanColors.Accent else CleanColors.AccentSoft)
-                .border(4.dp, CleanColors.Surface, CircleShape)
+                .border(4.dp, CleanColors.Background, CircleShape)
                 .clickable(interactionSource = source, indication = null, role = Role.Tab, onClick = onClick),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 tab.icon,
                 contentDescription = tab.label,
-                tint = if (selected) Color.White else CleanColors.AccentInk,
+                tint = if (selected) CleanColors.OnAccent else CleanColors.AccentInk,
                 modifier = Modifier.size(26.dp)
             )
         }
