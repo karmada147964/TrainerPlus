@@ -1,10 +1,10 @@
 name: Feedback
-description: Report a problem or share an idea for Cable
+description: Report a problem or share an idea for Trainer+
 labels: ["feedback"]
 body:
   - type: markdown
     attributes:
-      value: Thanks for testing Cable! English or Dutch is fine.
+      value: Thanks for using Trainer+! Share what happened or what you'd like to see.
   - type: dropdown
     id: kind
     attributes:
@@ -30,7 +30,7 @@ body:
       options:
         - V-Form Trainer
         - Trainer+
-        - No trainer (demo or just looking)
+        - No trainer (web preview or just looking)
   - type: input
     id: version
     attributes:
@@ -39,4 +39,4 @@ body:
   - type: input
     id: device
     attributes:
-      label: Phone
+      label: Device

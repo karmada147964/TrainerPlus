@@ -1,2 +1,3 @@
-- Switch apps without losing your training: import and export workouts, routines and 1RMs in Settings
-- Small fixes
+- Added Just Lift mode on Home for quick one-off sets
+- Custom exercises, supersets, and 1RM weight-update prompts
+- Dark Obsidian & Electric Cyan UI and audio fixes

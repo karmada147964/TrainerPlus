@@ -273,7 +273,7 @@ private fun JustLiftTile(onClick: () -> Unit) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text("Just Lift", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = CleanColors.Ink)
             Text(
-                "Set weight, reps, sets & mode directly — no exercise or routine needed",
+                "Set weight, reps, sets and mode directly, with no exercise or routine needed",
                 style = MaterialTheme.typography.bodySmall,
                 color = CleanColors.Muted
             )

@@ -93,16 +93,19 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Build release APK
+        env:
+          APP_ID: ${{ vars.APP_ID }}
+          APP_NAME: ${{ vars.APP_NAME }}
         run: |
           ./gradlew :app:assembleProductionRelease
           mkdir -p dist
-          cp app/build/outputs/apk/production/release/*.apk "dist/vitruvian-${APP_VERSION_NAME}.apk"
+          cp app/build/outputs/apk/production/release/*.apk "dist/trainerplus-${APP_VERSION_NAME}.apk"
           ls -l dist
 
       - uses: actions/upload-artifact@v7
         with:
           retention-days: 3
-          name: vitruvian-release-apk
+          name: trainerplus-release-apk
           path: dist/*.apk
 
       - name: Publish GitHub release
@@ -110,21 +113,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # A merge whose message contains [pre-release] (the web beta) is published as a
-          # pre-release. Obtainium skips those unless "Include prereleases" is on.
           NOTES="Built from ${GITHUB_SHA::7}: $(git log -1 --pretty=%s)
 
-          Also: the Cable web app (beta) for iPhone, iPad and computers: https://nielsnotsmurf.github.io/Cable-4-Vitruvian/app/ (iPhone and iPad: train through the Bluefy browser; install and use guide in the README: https://github.com/NielsNotsmurf/Cable-4-Vitruvian#web-app-beta-iphone-ipad-and-any-browser).
-
-          Goal: once donations cover about €200 (Apple developer account for two years, Google Play once), Cable moves to TestFlight and the Play Store. Donate (no account needed): https://gofund.me/0a5d05a21 or sponsor on GitHub: https://github.com/sponsors/NielsNotsmurf"
+          Web app: https://karmada147964.github.io/TrainerPlus/app/"
           EXTRA=()
           if git log -1 --pretty=%B | grep -qi '\[pre-release\]'; then
             EXTRA=(--prerelease)
-            NOTES="Beta / pre-release. Includes the Cable web app (beta): https://nielsnotsmurf.github.io/Cable-4-Vitruvian/app/ (iPhone and iPad: train through the Bluefy browser, see the README).
+            NOTES="Pre-release build.
 
           ${NOTES}"
           fi
           gh release create "v${APP_VERSION_NAME}" dist/*.apk "${EXTRA[@]}" \
             --target "$GITHUB_SHA" \
-            --title "Cable ${APP_VERSION_NAME}" \
+            --title "Trainer+ ${APP_VERSION_NAME}" \
             --notes "$NOTES"

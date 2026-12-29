@@ -63,6 +63,10 @@ import nl.nielsnotsmurf.cleanui.model.SetPlan
 import nl.nielsnotsmurf.cleanui.model.TrainerConnection
 import nl.nielsnotsmurf.cleanui.model.TrainingMode
 import nl.nielsnotsmurf.cleanui.model.WeightUnit
+import nl.nielsnotsmurf.cleanui.theme.CleanColors
+import nl.nielsnotsmurf.cleanui.theme.LifterColors
+import nl.nielsnotsmurf.cleanui.platform.nowMillis
+import kotlin.math.abs
 
 /** Sentinel exercise ID for one-off Just Lift sessions (never triggers 1RM or routine updates). */
 const val JUST_LIFT_EXERCISE_ID = "just_lift"
@@ -73,13 +77,9 @@ val JUST_LIFT_EXERCISE = ExerciseCard(
     id = JUST_LIFT_EXERCISE_ID,
     name = "Just Lift",
     muscleGroup = "",
-    equipment = listOf("Cables"),
+    equipment = "Cables",
     cableConfig = "DOUBLE"
 )
-import nl.nielsnotsmurf.cleanui.theme.CleanColors
-import nl.nielsnotsmurf.cleanui.theme.LifterColors
-import nl.nielsnotsmurf.cleanui.platform.nowMillis
-import kotlin.math.abs
 
 /** A lifter plus the colour the Clean UI draws them in. */
 data class UiLifter(val lifter: Lifter, val color: Color) {
@@ -1264,8 +1264,8 @@ class CleanViewModel(
         gateway.adjustEchoLevel(level)
         viewModelScope.launch {
             val live = gateway.liveWorkout.first()
-            val plan = resolveLivePlan(live)
-            val planId = plan?.planId ?: return@launch
+            val plan = resolveLivePlan(live) ?: return@launch
+            val planId = plan.planId
             echoLevels[planId] = level
             if (!isJustLiftExercise(plan.exercise.id)) {
                 liveEdits[planId] = (liveEdits[planId] ?: LiveEdit()).copy(echoLevel = level)

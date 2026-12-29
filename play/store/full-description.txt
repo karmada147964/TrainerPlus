@@ -1,33 +1,23 @@
-Cable takes the guesswork out of cable training: every weight starts from your own 1RM. Pick an exercise, set the load, lift.
+Trainer+ is a dark-mode-first workout companion for the Vitruvian V-Form and Trainer+, connected directly over Bluetooth. Unofficial, not affiliated with Vitruvian.
 
-For the Vitruvian V-Form and Trainer+, connected directly over Bluetooth. Unofficial, not affiliated with Vitruvian.
+JUST LIFT
+
+Jump straight into a one-off session without picking an exercise or building a routine. Set your weight, reps, sets, rest, and training mode directly and tweak anything between sets without touching your 1RMs or saved routines.
+
+CUSTOM EXERCISES & SUPERSETS
+
+Add your own cable or zero-load bodyweight exercises (rep-based or timed) to the library. Build routines with duplicate exercises and linked supersets, grouped by equipment.
 
 LOADS FROM YOUR 1RM
 
-"Bench press, 3 sets of 10 at 60%." Cable works out the kilos for each lifter. Test your 1RM in the app or type in what you know.
+Test your 1RM or enter what you know, and load sets as a percentage of your 1RM. Adjusting weight mid-workout lets you choose whether to update your 1RM, update the routine, update both, or keep it for this session only.
 
-READ IT FROM THE FLOOR
+DARK TELEMETRY UI
 
-Reps and load are shown in big numbers while you pull. The rest timer starts by itself after a set.
+Obsidian and Electric Cyan display designed for low glare and clear rep counts, live resistance arcs, and automatic background rest timers.
 
-PICK THE MUSCLES, GET THE WORKOUT
+TRAIN TOGETHER & STAY PRIVATE
 
-Choose your muscle groups and how many minutes you have. Cable puts together the exercises and keeps the same equipment together. Save your own routines too.
+Up to four local profiles with optional PINs and live Bluetooth heart rate support. No accounts, no ads, and no analytics. Back up and restore everything in one local JSON file.
 
-SEE WHAT YOU TRAINED
-
-A muscle map shows reps, sets and volume, from this week to all time.
-
-TRAIN TOGETHER
-
-Up to four lifters in one session. Sets rotate, and everyone keeps their own loads, history and optional PIN.
-
-PRIVACY
-
-No account needed. Your workouts, profiles and heart rate stay on your device, and you can export them to one file.
-
-FREE
-
-Cable has no subscription and no in-app purchases. The source code is open (MIT).
-
-Cable is an independent community project. It is not made, endorsed or supported by Vitruvian. "Vitruvian", "V-Form" and "Trainer+" are trademarks of their owner and are only used to say which hardware the app works with.
+Trainer+ is an independent open-source project (MIT). It is not made, endorsed, or supported by Vitruvian. "Vitruvian", "V-Form", and "Trainer+" are trademarks of their respective owners and are used only to describe hardware compatibility.

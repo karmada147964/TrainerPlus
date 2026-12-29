@@ -69,7 +69,7 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         with:
-          name: cable-play-${{ env.APP_VERSION_NAME }}
+          name: trainerplus-play-${{ env.APP_VERSION_NAME }}
           path: app/build/outputs/bundle/productionRelease/*.aab
 
   upload:
@@ -101,7 +101,7 @@ jobs:
       - uses: actions/download-artifact@v7
         if: needs.bundle.result == 'success'
         with:
-          pattern: cable-play-*
+          pattern: trainerplus-play-*
           path: bundle
           merge-multiple: true
 
