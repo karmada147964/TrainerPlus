@@ -51,6 +51,7 @@ import nl.nielsnotsmurf.cleanui.model.OneRepMaxSource
 import nl.nielsnotsmurf.cleanui.model.SetKind
 import nl.nielsnotsmurf.cleanui.model.SetSpec
 import nl.nielsnotsmurf.cleanui.model.TrainingMode
+import nl.nielsnotsmurf.cleanui.model.WeightUnit
 import nl.nielsnotsmurf.cleanui.theme.CleanColors
 import nl.nielsnotsmurf.cleanui.ui.components.CleanFilterChip
 import nl.nielsnotsmurf.cleanui.ui.components.ExerciseDemo
@@ -99,10 +100,11 @@ fun SetSetupScreen(
 ) {
     var showMore by rememberSaveable { mutableStateOf(false) }
     var editingLifter by remember { mutableStateOf<UiLifter?>(null) }
+    val isJustLift = isJustLiftExercise(setup.exercise.id)
     val bodyweight = setup.exercise.isBodyweight
     val isEcho = setup.mode == TrainingMode.ECHO && !bodyweight
     val unit = state.unit
-    val guide = setup.guide?.takeIf { it.hasDemo }
+    val guide = if (isJustLift) null else setup.guide?.takeIf { it.hasDemo }
     var showVideo by rememberSaveable { mutableStateOf(true) }
 
     Column(Modifier.fillMaxSize()) {
@@ -121,7 +123,11 @@ fun SetSetupScreen(
                 Column(Modifier.weight(1f)) {
                     Text(setup.exercise.name, style = MaterialTheme.typography.headlineMedium, maxLines = 2)
                     Text(
-                        if (bodyweight) "Bodyweight · no cable load" else ExerciseSearch.equipmentLabels(setup.exercise.equipment),
+                        when {
+                            isJustLift -> "One-off session · no 1RM or routine updates"
+                            bodyweight -> "Bodyweight · no cable load"
+                            else -> ExerciseSearch.equipmentLabels(setup.exercise.equipment)
+                        },
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
@@ -171,8 +177,62 @@ fun SetSetupScreen(
                         }
                     }
                     Text(
-                        "Echo adapts the load to how hard you push, so there's no % of 1RM to set.",
+                        "Echo adapts the load to how hard you push, so there's no fixed weight to set.",
                         style = MaterialTheme.typography.bodySmall
+                    )
+                } else if (isJustLift) {
+                    val stepKg = if (unit == WeightUnit.LB) 0.45359f else LoadCalculator.STEP_KG
+                    val suffix = if (unit == WeightUnit.LB) "lb" else "kg"
+                    val lifters = state.activeLifters
+                    if (lifters.size <= 1) {
+                        val lifterId = lifters.firstOrNull()?.id
+                        val loadKg = lifterId?.let(loadFor) ?: 10f
+                        Stepper(
+                            label = "Weight per cable",
+                            value = LoadCalculator.format(loadKg, unit),
+                            onMinus = { lifterId?.let { onNudge(it, -stepKg) } },
+                            onPlus = { lifterId?.let { onNudge(it, stepKg) } },
+                            onTyped = { entered ->
+                                lifterId?.let { id ->
+                                    val kg = (if (unit == WeightUnit.LB) entered / 2.20462f else entered)
+                                        .coerceIn(LoadCalculator.STEP_KG, LoadCalculator.MAX_KG)
+                                    onUpdate { it.copy(overridesKg = it.overridesKg + (id to LoadCalculator.roundToStep(kg))) }
+                                }
+                            },
+                            typedSuffix = suffix
+                        )
+                    } else {
+                        SectionLabel("Weight per cable")
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            lifters.forEach { l ->
+                                val loadKg = loadFor(l.id)
+                                Stepper(
+                                    label = l.name,
+                                    value = LoadCalculator.format(loadKg, unit),
+                                    onMinus = { onNudge(l.id, -stepKg) },
+                                    onPlus = { onNudge(l.id, stepKg) },
+                                    onTyped = { entered ->
+                                        val kg = (if (unit == WeightUnit.LB) entered / 2.20462f else entered)
+                                            .coerceIn(LoadCalculator.STEP_KG, LoadCalculator.MAX_KG)
+                                        onUpdate { it.copy(overridesKg = it.overridesKg + (l.id to LoadCalculator.roundToStep(kg))) }
+                                    },
+                                    typedSuffix = suffix
+                                )
+                            }
+                        }
+                    }
+                    val restSec = setup.sets.firstOrNull()?.restSeconds ?: 90
+                    Stepper(
+                        label = "Rest between sets",
+                        value = formatClock(restSec),
+                        onMinus = {
+                            val next = (restSec - 15).coerceAtLeast(15)
+                            onUpdate { s -> s.copy(sets = s.sets.map { it.copy(restSeconds = next) }) }
+                        },
+                        onPlus = {
+                            val next = (restSec + 15).coerceAtMost(600)
+                            onUpdate { s -> s.copy(sets = s.sets.map { it.copy(restSeconds = next) }) }
+                        }
                     )
                 } else {
                     Row(verticalAlignment = Alignment.Bottom) {
@@ -200,7 +260,7 @@ fun SetSetupScreen(
                 }
             }
 
-            if (!isEcho && !bodyweight) {
+            if (!isEcho && !bodyweight && !isJustLift) {
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 20.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -262,7 +322,7 @@ fun SetSetupScreen(
                 }
             }
 
-            SetsSection(setup = setup, isEcho = isEcho || bodyweight, onUpdate = onUpdate)
+            SetsSection(setup = setup, isEcho = isEcho || bodyweight || isJustLift, onUpdate = onUpdate)
 
             if (!bodyweight) Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
@@ -331,7 +391,15 @@ fun SetSetupScreen(
             Text(
                 buildString {
                     append(summary(setup))
-                    if (!isEcho && !bodyweight && setup.sets.all { it.percent == null }) append(" @ ${setup.percent}%")
+                    if (isJustLift) {
+                        if (!isEcho) {
+                            val firstLoad = state.activeLifters.firstOrNull()?.let { loadFor(it.id) }
+                            if (firstLoad != null) append(" · ${LoadCalculator.format(firstLoad, unit)}")
+                        }
+                        append(" · ${setup.mode.label}")
+                    } else if (!isEcho && !bodyweight && setup.sets.all { it.percent == null }) {
+                        append(" @ ${setup.percent}%")
+                    }
                     if (who != null && state.activeLifters.size > 1) append(" · $who first")
                 },
                 style = MaterialTheme.typography.bodySmall,
@@ -343,7 +411,7 @@ fun SetSetupScreen(
                     textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
             }
             PrimaryButton(
-                "Start set",
+                if (isJustLift) "Start Just Lift" else "Start set",
                 onClick = onStart,
                 accent = true,
                 enabled = state.activeLifters.isNotEmpty(),

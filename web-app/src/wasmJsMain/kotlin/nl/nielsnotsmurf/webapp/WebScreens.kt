@@ -248,31 +248,6 @@ fun WebDataExtras() {
             color = CleanColors.Muted
         )
 
-        SectionLabel("Usage counts", Modifier.padding(top = 8.dp))
-        var counting by remember { mutableStateOf(WebStats.enabled) }
-        Row(
-            Modifier.fillMaxWidth().clickable(role = Role.Switch) { counting = !counting; WebStats.enabled = counting },
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Text(
-                "Count anonymous app use: opening the app, device type, browser, finished workouts and whether " +
-                    "the trainer connected. No cookies, no IDs, nothing about you or your workouts. Helps the beta.",
-                style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.weight(1f)
-            )
-            Switch(
-                checked = counting,
-                onCheckedChange = null,
-                colors = SwitchDefaults.colors(
-                    checkedTrackColor = CleanColors.Accent,
-                    checkedThumbColor = CleanColors.OnAccent,
-                    uncheckedTrackColor = CleanColors.Elevated,
-                    uncheckedBorderColor = CleanColors.Line,
-                    uncheckedThumbColor = CleanColors.Muted
-                )
-            )
-        }
         InstallGuide()
     }
 }

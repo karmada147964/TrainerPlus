@@ -25,7 +25,7 @@ actual fun rememberFeedbackUrl(): String {
     val context = LocalContext.current
     return remember(context) {
         val version = runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull().orEmpty()
-        Uri.parse("https://github.com/NielsNotsmurf/Cable-4-Vitruvian/issues/new").buildUpon()
+        Uri.parse("https://github.com/karmada147964/TrainerPlus/issues/new").buildUpon()
             .appendQueryParameter("template", "feedback.yml")
             .appendQueryParameter("version", version)
             .appendQueryParameter("device", "${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE}")

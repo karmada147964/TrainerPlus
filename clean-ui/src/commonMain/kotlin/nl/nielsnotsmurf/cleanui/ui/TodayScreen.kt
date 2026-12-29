@@ -1,9 +1,11 @@
 package nl.nielsnotsmurf.cleanui.ui
 
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,6 +24,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -39,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
@@ -58,6 +63,7 @@ import nl.nielsnotsmurf.cleanui.ui.components.SectionLabel
 import nl.nielsnotsmurf.cleanui.ui.components.Tile
 import nl.nielsnotsmurf.cleanui.ui.components.TrainerPlusMark
 import nl.nielsnotsmurf.cleanui.ui.components.TrainerPlusWordmark
+import nl.nielsnotsmurf.cleanui.ui.components.pressScale
 import nl.nielsnotsmurf.cleanui.ui.tour.TourTargets
 import nl.nielsnotsmurf.cleanui.ui.tour.tourTarget
 import nl.nielsnotsmurf.cleanui.platform.DateFormatter
@@ -82,6 +88,7 @@ fun TodayScreen(
     onOpenExercise: (ExerciseCard) -> Unit,
     onBuild: (groups: List<String>, minutes: Int) -> Unit,
     onRoutines: () -> Unit,
+    onJustLift: () -> Unit = {},
     onAssessment: () -> Unit,
     onManageProfiles: () -> Unit,
     onRetest: (lifterId: String, exerciseId: String) -> Unit,
@@ -181,9 +188,12 @@ fun TodayScreen(
             WorkoutBuilderCard(state, onBuild, Modifier.tourTarget(TourTargets.PICK_EXERCISE))
         }
         item {
-            Row(Modifier.tourTarget(TourTargets.TILES), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Tile("One exercise", "Search the library by name, muscle or equipment", onPickExercise, Modifier.weight(1f))
-                Tile("Your routines", "Your own workouts, loads from each 1RM", onRoutines, Modifier.weight(1f))
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(Modifier.tourTarget(TourTargets.TILES), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Tile("One exercise", "Search the library by name, muscle or equipment", onPickExercise, Modifier.weight(1f))
+                    Tile("Your routines", "Your own workouts, loads from each 1RM", onRoutines, Modifier.weight(1f))
+                }
+                JustLiftTile(onClick = onJustLift)
             }
         }
 
@@ -231,6 +241,44 @@ fun TodayScreen(
             }
         }
         item { Spacer(Modifier.height(32.dp)) }
+    }
+}
+
+@Composable
+private fun JustLiftTile(onClick: () -> Unit) {
+    val shape = RoundedCornerShape(18.dp)
+    val source = remember { MutableInteractionSource() }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .pressScale(source)
+            .heightIn(min = 78.dp)
+            .clip(shape)
+            .background(CleanColors.Surface)
+            .border(1.dp, CleanColors.Accent.copy(alpha = 0.45f), shape)
+            .clickable(interactionSource = source, indication = LocalIndication.current, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(CleanColors.AccentSoft),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(Icons.Filled.Bolt, contentDescription = null, tint = CleanColors.AccentInk, modifier = Modifier.size(22.dp))
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text("Just Lift", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = CleanColors.Ink)
+            Text(
+                "Set weight, reps, sets & mode directly — no exercise or routine needed",
+                style = MaterialTheme.typography.bodySmall,
+                color = CleanColors.Muted
+            )
+        }
+        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = CleanColors.AccentInk)
     }
 }
 

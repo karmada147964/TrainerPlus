@@ -152,8 +152,8 @@ private fun jsEncode(value: String): String = js("encodeURIComponent(value)")
 
 @Composable
 actual fun rememberFeedbackUrl(): String = remember {
-    "https://github.com/NielsNotsmurf/Cable-4-Vitruvian/issues/new?template=feedback.yml" +
-        "&version=${jsEncode("web beta")}&device=${jsEncode(jsUserAgent())}"
+    "https://github.com/karmada147964/TrainerPlus/issues/new?template=feedback.yml" +
+        "&version=${jsEncode("Trainer+ web")}&device=${jsEncode(jsUserAgent())}"
 }
 
 internal actual fun pathContains(path: Path, p: Offset): Boolean = path.asSkiaPath().contains(p.x, p.y)

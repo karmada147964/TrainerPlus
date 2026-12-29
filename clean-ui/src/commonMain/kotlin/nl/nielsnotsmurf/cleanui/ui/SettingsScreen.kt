@@ -386,7 +386,7 @@ private fun LinkRow(title: String, subtitle: String, onClick: () -> Unit) {
 }
 
 /** The privacy policy, hosted on GitHub Pages (docs/privacy). Linked from Settings and the Play listing. */
-const val PRIVACY_URL = "https://nielsnotsmurf.github.io/Cable-4-Vitruvian/privacy/"
+const val PRIVACY_URL = "https://karmada147964.github.io/TrainerPlus/privacy/"
 
 /** Where this build is installed from. The Android app sets it at start-up from BuildConfig. */
 object Distribution {

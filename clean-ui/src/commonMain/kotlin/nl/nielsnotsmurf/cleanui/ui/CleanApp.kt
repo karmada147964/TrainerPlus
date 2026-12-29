@@ -379,6 +379,7 @@ private fun SignedInApp(
                                 nav.navigate(CleanRoutes.WORKOUT_PLAN)
                             },
                             onRoutines = { nav.navigate(CleanRoutes.ROUTINES) },
+                            onJustLift = { vm.openJustLift(); nav.navigate(CleanRoutes.SETUP) },
                             onAssessment = { vm.openTest(); nav.navigate(CleanRoutes.ONE_REP_MAX_TEST) },
                             onManageProfiles = { nav.navigate(CleanRoutes.PROFILES) },
                             onRetest = { lifterId, exerciseId ->
@@ -667,7 +668,12 @@ private fun SignedInApp(
                             )
                         }
                     }
-                    composable(CleanRoutes.JUST_LIFT) { justLiftContent(nav) }
+                    composable(CleanRoutes.JUST_LIFT) {
+                        LaunchedEffect(Unit) {
+                            vm.openJustLift()
+                            nav.navigate(CleanRoutes.SETUP) { popUpTo(CleanRoutes.JUST_LIFT) { inclusive = true } }
+                        }
+                    }
                     ClassicScreen.entries.forEach { screen ->
                         composable(screen.route) {
                             Column(Modifier.fillMaxSize()) {

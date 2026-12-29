@@ -63,6 +63,19 @@ import nl.nielsnotsmurf.cleanui.model.SetPlan
 import nl.nielsnotsmurf.cleanui.model.TrainerConnection
 import nl.nielsnotsmurf.cleanui.model.TrainingMode
 import nl.nielsnotsmurf.cleanui.model.WeightUnit
+
+/** Sentinel exercise ID for one-off Just Lift sessions (never triggers 1RM or routine updates). */
+const val JUST_LIFT_EXERCISE_ID = "just_lift"
+
+fun isJustLiftExercise(exerciseId: String?): Boolean = exerciseId == JUST_LIFT_EXERCISE_ID
+
+val JUST_LIFT_EXERCISE = ExerciseCard(
+    id = JUST_LIFT_EXERCISE_ID,
+    name = "Just Lift",
+    muscleGroup = "",
+    equipment = listOf("Cables"),
+    cableConfig = "DOUBLE"
+)
 import nl.nielsnotsmurf.cleanui.theme.CleanColors
 import nl.nielsnotsmurf.cleanui.theme.LifterColors
 import nl.nielsnotsmurf.cleanui.platform.nowMillis
@@ -468,7 +481,7 @@ class CleanViewModel(
      * Called as rows scroll into view; each pair is only asked once.
      */
     fun requestEstimates(exercise: ExerciseCard) {
-        if (exercise.isBodyweight || exercise.isCustom) return
+        if (exercise.isBodyweight || exercise.isCustom || isJustLiftExercise(exercise.id)) return
         val s = state.value
         s.activeLifters.forEach { l ->
             val key = relatedKey(l.id, exercise.id)
@@ -477,6 +490,40 @@ class CleanViewModel(
             viewModelScope.launch {
                 val kg = runCatching { gateway.relatedOneRepMaxKg(l.id, exercise) }.getOrNull()
                 if (kg != null) relatedCache.update { it + (key to kg) }
+            }
+        }
+    }
+
+    /** Opens a one-off Just Lift session (weight, reps, sets, rest, mode directly — no exercise, 1RM, or routine). */
+    fun openJustLift() {
+        _setup.value = SetupState(
+            exercise = JUST_LIFT_EXERCISE,
+            sets = defaultSetList(),
+            percent = 0,
+            durationSeconds = null
+        )
+        viewModelScope.launch {
+            val lifter = state.value.activeLifters.firstOrNull()?.id ?: return@launch
+            val last = runCatching { gateway.lastPlan(lifter, JUST_LIFT_EXERCISE) }.getOrNull() ?: return@launch
+            _setup.update {
+                if (it == null || !isJustLiftExercise(it.exercise.id)) it
+                else it.copy(
+                    mode = last.mode,
+                    durationSeconds = last.durationSeconds,
+                    cableConfig = last.cableConfig,
+                    eccentricLoadPercent = last.eccentricLoadPercent,
+                    echoLevel = last.echoLevel,
+                    progressionKg = last.progressionKg
+                )
+            }
+        }
+        viewModelScope.launch {
+            val last = state.value.activeLifters.mapNotNull { l ->
+                runCatching { gateway.lastUsedLoadKg(l.id, JUST_LIFT_EXERCISE) }.getOrNull()?.let { l.id to it }
+            }.toMap()
+            _setup.update {
+                if (it == null || !isJustLiftExercise(it.exercise.id)) it
+                else it.copy(lastUsedKg = last)
             }
         }
     }
@@ -532,6 +579,10 @@ class CleanViewModel(
 
     fun loadFor(lifterId: String, setup: SetupState, setIndex: Int): Float {
         if (setup.exercise.isBodyweight) return 0f
+        if (isJustLiftExercise(setup.exercise.id)) {
+            return (setup.overridesKg[lifterId] ?: setup.lastUsedKg[lifterId] ?: DEFAULT_LOAD_KG)
+                .coerceIn(LoadCalculator.STEP_KG, LoadCalculator.MAX_KG)
+        }
         val pct = setup.percentFor(setIndex)
         val orm = state.value.oneRepMax(lifterId, setup.exercise.id)
         val base = setup.overridesKg[lifterId]
@@ -568,10 +619,11 @@ class CleanViewModel(
             updateSetup { it.copy(error = "Choose who's training first.") }
             return
         }
+        val isJustLift = isJustLiftExercise(s.exercise.id)
         val plan = SetPlan(
             exercise = s.exercise,
             mode = if (s.exercise.isBodyweight) TrainingMode.OLD_SCHOOL else s.mode,
-            percentOfOneRepMax = if (s.exercise.isBodyweight) 0 else s.percent,
+            percentOfOneRepMax = if (s.exercise.isBodyweight || isJustLift) 0 else s.percent,
             sets = s.sets,
             loads = lifters.map { l -> LifterLoad(l.id, s.sets.indices.map { i -> loadFor(l.id, s, i) }) },
             cableConfig = if (s.exercise.isBodyweight) "DOUBLE" else s.cableConfig,
@@ -583,7 +635,7 @@ class CleanViewModel(
         )
         val schedule = WorkoutSchedule.build(listOf(plan))
         _setup.update { it?.copy(isStarting = true) }
-        if (!s.exercise.isBodyweight) {
+        if (!s.exercise.isBodyweight && !isJustLift) {
             viewModelScope.launch { store.setLastPercent(s.exercise.id, s.percent) }
         }
         gateway.startScheduledWorkout(
@@ -1125,6 +1177,9 @@ class CleanViewModel(
             }
             gateway.adjustLiveWeight(perCableKg)
 
+            // One-off Just Lift sessions never trigger 1RM or routine updates.
+            if (isJustLiftExercise(plan?.exercise?.id ?: live?.exerciseId)) return@launch
+
             if (plan == null || planId == null || lifter == null || live == null) return@launch
 
             val key = planId to lifter
@@ -1166,7 +1221,10 @@ class CleanViewModel(
         val r = reps.coerceIn(1, 50)
         gateway.adjustNextReps(r)
         viewModelScope.launch {
-            val planId = livePlanId(gateway.liveWorkout.first()) ?: return@launch
+            val live = gateway.liveWorkout.first()
+            val plan = resolveLivePlan(live)
+            if (isJustLiftExercise(plan?.exercise?.id ?: live?.exerciseId)) return@launch
+            val planId = plan?.planId ?: return@launch
             liveEdits[planId] = (liveEdits[planId] ?: LiveEdit()).copy(reps = r)
             editsChanged()
         }
@@ -1205,9 +1263,13 @@ class CleanViewModel(
     fun adjustLiveEchoLevel(level: EchoLevelChoice) {
         gateway.adjustEchoLevel(level)
         viewModelScope.launch {
-            val planId = livePlanId(gateway.liveWorkout.first()) ?: return@launch
+            val live = gateway.liveWorkout.first()
+            val plan = resolveLivePlan(live)
+            val planId = plan?.planId ?: return@launch
             echoLevels[planId] = level
-            liveEdits[planId] = (liveEdits[planId] ?: LiveEdit()).copy(echoLevel = level)
+            if (!isJustLiftExercise(plan.exercise.id)) {
+                liveEdits[planId] = (liveEdits[planId] ?: LiveEdit()).copy(echoLevel = level)
+            }
             editsChanged()
         }
     }
@@ -1314,14 +1376,18 @@ class CleanViewModel(
         _pendingWeightDecisions,
         state
     ) { live, pending, s ->
-        if (live == null || live.bodyweight || live.mode == TrainingMode.ECHO) return@combine null
+        if (live == null || live.bodyweight || live.mode == TrainingMode.ECHO || isJustLiftExercise(live.exerciseId)) {
+            return@combine null
+        }
         if (live.phase == LivePhase.RESTING) {
             val plan = resolveLivePlan(live) ?: return@combine null
-            if (plan.exercise.isBodyweight || plan.mode == TrainingMode.ECHO) return@combine null
+            if (plan.exercise.isBodyweight || plan.mode == TrainingMode.ECHO || isJustLiftExercise(plan.exercise.id)) {
+                return@combine null
+            }
             val lifter = resolveLiveLifterId(live, s) ?: return@combine null
             pending[plan.planId to lifter]?.takeIf { !it.resolved }
         } else if (live.phase == LivePhase.FINISHED) {
-            pending.values.firstOrNull { !it.resolved }
+            pending.values.firstOrNull { !it.resolved && !isJustLiftExercise(it.exerciseId) }
         } else null
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
@@ -1336,11 +1402,15 @@ class CleanViewModel(
         state,
         _pendingWeightDecisions
     ) { live, p, s, pending ->
-        if (live == null || live.phase != LivePhase.RESTING || live.loadKg <= 0f || live.bodyweight || live.mode == TrainingMode.ECHO) {
+        if (live == null || live.phase != LivePhase.RESTING || live.loadKg <= 0f || live.bodyweight ||
+            live.mode == TrainingMode.ECHO || isJustLiftExercise(live.exerciseId)
+        ) {
             return@combine null
         }
         val plan = resolveLivePlan(live) ?: return@combine null
-        if (plan.exercise.isBodyweight || plan.mode == TrainingMode.ECHO) return@combine null
+        if (plan.exercise.isBodyweight || plan.mode == TrainingMode.ECHO || isJustLiftExercise(plan.exercise.id)) {
+            return@combine null
+        }
         val lifter = resolveLiveLifterId(live, s) ?: return@combine null
         pending[plan.planId to lifter]?.takeIf { !it.resolved }?.let { return@combine it.impliedOneRepMaxKg }
         val baseline = baselinePlannedKg[plan.planId to lifter]
@@ -1750,7 +1820,7 @@ class CleanViewModel(
         echoLevels.clear()
         baselinePlannedKg.clear()
         plans.forEach { plan ->
-            if (!plan.exercise.isBodyweight) {
+            if (!plan.exercise.isBodyweight && !isJustLiftExercise(plan.exercise.id)) {
                 plan.loads.forEach { load ->
                     baselinePlannedKg[plan.planId to load.lifterId] = load.weightPerCableKg
                 }
@@ -1759,7 +1829,8 @@ class CleanViewModel(
         _pendingWeightDecisions.value = emptyMap()
         liveRoutine = routine
         _routineSaveOffer.value = null
-        _livePercent.value = plans.firstOrNull { !it.exercise.isBodyweight }?.percentOfOneRepMax?.takeIf { it > 0 }
+        _livePercent.value = plans.firstOrNull { !it.exercise.isBodyweight && !isJustLiftExercise(it.exercise.id) }
+            ?.percentOfOneRepMax?.takeIf { it > 0 }
         editsChanged()
     }
 
